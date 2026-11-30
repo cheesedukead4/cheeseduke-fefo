@@ -1185,7 +1185,7 @@ function renderBanner() {
   else if (st.state === 'offline') b.push(`<div class="banner warn">${esc(st.detail || '目前離線')}。修改會先存在這台裝置，恢復網路後自動上傳。</div>`);
   // 上次入口網站同步用的是舊版書籤：一直提醒，直到用新版書籤同步一次
   // 沒有書籤版本紀錄（用更新前的 App 同步的）：有帶入增減就當成新版書籤
-  { const m = portalMeta(), bv = Number(m.bv) || (Number(m.jN) > 0 ? PORTAL_BM_V : 0); if (window.FEAuth && FEAuth.user() && canPortal() && m.at && bv < PORTAL_BM_V) b.push(`<div class="banner bad">上次入口網站同步（${new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${m.by ? '，' + esc(m.by) : ''}）用的是<strong>舊版書籤</strong>，總表的半成品增減、現貨增減、轉試吃、手動數字與隔夜差異都<strong>沒有帶入</strong>。請到「入口網站同步」頁把「同步生產與出貨」按鈕重新拖到書籤列（取代舊的），再同步一次。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>`); }
+  { const m = portalMeta(), bv = Number(m.bv) || (Number(m.jN) > 0 ? PORTAL_BM_V : 0); if (window.FEAuth && FEAuth.user() && canPortal() && m.at && bv < PORTAL_BM_V) b.push(`<div class="banner bad">上次入口網站同步（${new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${m.by ? '，' + esc(m.by) : ''}）用的是<strong>舊版書籤</strong>，總表的「實際生產」（全現貨模式的當天生產）<strong>沒有帶入</strong>，當天生產會少算。請到「入口網站同步」頁把「同步生產與出貨」按鈕重新拖到書籤列（取代舊的），再同步一次。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>`); }
   { const y = addDays(TODAY(), -1), rs = sysRepStart();
     if (window.FEAuth && FEAuth.user() && can('ship') && st.loaded && rs && y >= rs && data.movements.some(m => m.type === 'shipment' && m.date === y)) {
       const miss = [data.txbs.some(x => x.tx === y) ? '' : '交易明細表', sysMark(y) ? '' : '調整明細表'].filter(Boolean);
@@ -2823,7 +2823,7 @@ const PORTAL_URL = 'https://cheeseduke.flowings.app/logistics-console';
 const PORTAL_DAYS = 14;
 const CODE_RE = /^[\w.|\-]{1,60}$/;
 const canPortal = () => can('produce') || can('ship');
-const PORTAL_BM_V = 5; // 目前書籤的版本（書籤裡的 v）；上次同步用比這個舊的書籤，畫面上方會一直提醒換書籤
+const PORTAL_BM_V = 6; // 目前書籤的版本（書籤裡的 v）；上次同步用比這個舊的書籤，畫面上方會一直提醒換書籤
 const portalMeta = () => FEStore.get('settings', 'portal') || {};
 // 預設起算日＝期初庫存（不含入口網站帶入的期初現貨 pt-o-）最晚入帳日的隔天
 function defaultSyncFrom() { const last = data.opening.reduce((m, r) => !r.id.startsWith('pt-') && r.entryDate > m ? r.entryDate : m, ''); return last ? addDays(last, 1) : ''; }
@@ -2841,11 +2841,12 @@ const isStockModeDay = d => { const s = stockFromDate(); return !!s && d >= s; }
 const productCodeOf = name => { const s = clean(name), i = s.indexOf(' '); return i > 0 ? s.slice(0, i) : s; };
 function decodeB64url(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return JSON.parse(decodeURIComponent(escape(atob(s)))); }
 // 書籤資料整理乾淨：{ v:5, t: 書籤當天, d: { 日期: [[品號, 品名, 半成品入庫, 實際揀貨, 期初現貨, 生產轉現貨, 半成品轉現貨, 半成品增減(±), 現貨增減(±), 半成品轉試吃,
-//                                        手動半成品(±), 手動現貨(±), 隔夜差異半成品(±), 隔夜差異現貨(±)], ...] }, ng: 沒讀到前一天、算不出隔夜差異的日期, w: 讀取失敗的日期說明 }
+//                                        手動半成品(±), 手動現貨(±), 隔夜差異半成品(±), 隔夜差異現貨(±), 實際生產], ...] }, ng: 沒讀到前一天、算不出隔夜差異的日期, w: 讀取失敗的日期說明 }
 // 隔夜差異＝總表當天的期初 − 前一天的期末（總表自己對不上的數字，例如盤點後直接改期初）
-// （舊書籤：v:1 只有前 4 欄，不動現貨紀錄；v:2 沒有半成品轉現貨，不動轉現貨紀錄；v:3 沒有增減，不動增減紀錄；v:4 沒有手動與隔夜差異，不動那些紀錄）
+// （舊書籤：v:1 只有前 4 欄，不動現貨紀錄；v:2 沒有半成品轉現貨，不動轉現貨紀錄；v:3 沒有增減，不動增減紀錄；v:4 沒有手動與隔夜差異，不動那些紀錄；
+//   v:5 沒有實際生產——2026-11-30 起總表拿掉半成品，當天生產記在「實際生產」，全現貨模式要用 v:6 才讀得到）
 function cleanPortal(p) {
-  if (!p || ![1, 2, 3, 4, 5].includes(p.v) || !p.d || typeof p.d !== 'object') throw Error('資料格式不對，請重新拖曳最新的書籤');
+  if (!p || ![1, 2, 3, 4, 5, 6].includes(p.v) || !p.d || typeof p.d !== 'object') throw Error('資料格式不對，請重新拖曳最新的書籤');
   const qty = v => { v = Number(v); return v > 0 && v < 1e7 ? clampQty(v) : 0; }, sqty = v => { v = Number(v); return Number.isFinite(v) && Math.abs(v) < 1e7 ? clampQty(v) : 0; };
   const days = {};
   for (const ds of Object.keys(p.d).slice(0, 62)) {
@@ -2856,12 +2857,12 @@ function cleanPortal(p) {
       const code = clean(a[0]);
       if (!CODE_RE.test(code) || seen.has(code)) continue;
       seen.add(code);
-      rows.push({ code, name: clean(a[1]).slice(0, 40), inQ: qty(a[2]), outQ: qty(a[3]), openStock: qty(a[4]), toStock: qty(a[5]), semiToStock: qty(a[6]), semiAdj: sqty(a[7]), stockAdj: sqty(a[8]), toTasting: qty(a[9]), manSemi: sqty(a[10]), manStock: sqty(a[11]), gapSemi: sqty(a[12]), gapStock: sqty(a[13]) });
+      rows.push({ code, name: clean(a[1]).slice(0, 40), inQ: qty(a[2]), outQ: qty(a[3]), openStock: qty(a[4]), toStock: qty(a[5]), semiToStock: qty(a[6]), semiAdj: sqty(a[7]), stockAdj: sqty(a[8]), toTasting: qty(a[9]), manSemi: sqty(a[10]), manStock: sqty(a[11]), gapSemi: sqty(a[12]), gapStock: sqty(a[13]), prod: qty(a[14]) });
     }
     days[ds] = rows;
   }
   if (!Object.keys(days).length) throw Error('沒有讀到任何日期的總表');
-  return { days, v: p.v, hasStock: p.v >= 2, hasConvert: p.v >= 3, hasAdjust: p.v >= 4, hasExtra: p.v >= 5, noGap: new Set(p.v >= 5 && Array.isArray(p.ng) ? p.ng.filter(isDate) : []), warn: typeof p.w === 'string' ? p.w.slice(0, 300) : '' };
+  return { days, v: p.v, hasStock: p.v >= 2, hasConvert: p.v >= 3, hasAdjust: p.v >= 4, hasExtra: p.v >= 5, hasProd: p.v >= 6, noGap: new Set(p.v >= 5 && Array.isArray(p.ng) ? p.ng.filter(isDate) : []), warn: typeof p.w === 'string' ? p.w.slice(0, 300) : '' };
 }
 let portalApplying = false;
 function applyPortalPending() {
@@ -2939,8 +2940,8 @@ function applyPortalPending() {
           }
         }
         if (stockMode) {
-          // 全現貨模式：當天生產＝半成品入庫＋生產轉現貨，一個有效期的現貨批次
-          const q = clampQty(r.inQ + r.toStock);
+          // 全現貨模式：當天生產＝總表的「實際生產」（書籤 v6 起；2026-11-30 起總表拿掉半成品）；舊書籤＝半成品入庫＋生產轉現貨。一個有效期的現貨批次
+          const q = clampQty(c.hasProd ? r.prod : r.inQ + r.toStock);
           if (okP && q > 0) {
             const p = productFor(r.code, r.name), id = `pt-p-${ds}-${r.code}`, old = existing.get(id);
             want.add(id); sum.pN++; sum.pQ += q;
@@ -3006,7 +3007,7 @@ function portalBookmarklet() {
   const app = location.origin + location.pathname;
   const code = "(async()=>{" +
     "if(location.hostname.indexOf('flowings.app')<0){if(confirm('這顆書籤要在「入口網站」的頁面按，你現在在別的網站。\\n\\n要現在打開入口網站嗎？打開後請登入，再按一次這顆書籤。'))window.open('" + PORTAL_URL + "','_blank');return}" +
-    "var ov=document.createElement('div');ov.textContent='正在讀取總表最近 " + PORTAL_DAYS + " 天的現貨、半成品入庫與實際揀貨…';ov.style.cssText='position:fixed;left:50%;top:20px;transform:translateX(-50%);z-index:2147483647;background:#153b48;color:#fff;padding:12px 18px;border-radius:10px;font:14px sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.3)';document.body.appendChild(ov);" +
+    "var ov=document.createElement('div');ov.textContent='正在讀取總表最近 " + PORTAL_DAYS + " 天的現貨、實際生產與實際揀貨…';ov.style.cssText='position:fixed;left:50%;top:20px;transform:translateX(-50%);z-index:2147483647;background:#153b48;color:#fff;padding:12px 18px;border-radius:10px;font:14px sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.3)';document.body.appendChild(ov);" +
     "try{var p=function(n){return String(n).padStart(2,'0')},f=function(d){return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())},N=function(v){return Number(v)||0},now=new Date(),R={},D={},bad=[],days=[],ng=[];" +
     // 多讀一天（最舊那天只用來算隔夜差異：當天期初 − 前一天期末）
     "for(var i=" + PORTAL_DAYS + ";i>=0;i--)days.push(f(new Date(now.getFullYear(),now.getMonth(),now.getDate()-i)));" +
@@ -3015,10 +3016,10 @@ function portalBookmarklet() {
     "var j=await r.json(),M={};(j.rows||[]).forEach(function(x){if(x&&x.code)M[x.code]=x});R[ds]=M}catch(e1){bad.push(ds+' '+e1.message)}}));" +
     "days.forEach(function(ds,i){if(!i||!R[ds])return;var M=R[ds],P=R[days[i-1]],L=[],seen={};if(!P)ng.push(ds);" +
     "Object.keys(M).concat(P?Object.keys(P):[]).forEach(function(cd){if(seen[cd])return;seen[cd]=1;var x=M[cd]||{code:cd,name:P[cd].name},w=x.row||{},o=w.opening||{},k=w.packing||{},mn=w.manual||{},q=P&&P[cd]?((P[cd].row||{}).closing||{}):{}," +
-    "a=N(w.semiIn),b=N(w.actualPick),c=N(o.stock),e=N(k.productionToStock),kk=N(k.semiToStock),sa=N(k.semiAdjust),ta=N(k.stockAdjust),tt=N(k.semiToTasting),ms=N(mn.semi),mk=N(mn.stock),gs=P?N(o.semi)-N(q.semi):0,gk=P?N(o.stock)-N(q.stock):0;" +
-    "if(a>0||b>0||c>0||e>0||kk>0||sa||ta||tt>0||ms||mk||gs||gk)L.push([cd,String(x.name||'').slice(0,30),a,b,c,e,kk,sa,ta,tt,ms,mk,gs,gk])});D[ds]=L});" +
+    "a=N(w.semiIn),b=N(w.actualPick),c=N(o.stock),e=N(k.productionToStock),kk=N(k.semiToStock),sa=N(k.semiAdjust),ta=N(k.stockAdjust),tt=N(k.semiToTasting),ms=N(mn.semi),mk=N(mn.stock),gs=P?N(o.semi)-N(q.semi):0,gk=P?N(o.stock)-N(q.stock):0,ap=N(w.actualProduction);" +
+    "if(a>0||b>0||c>0||e>0||kk>0||sa||ta||tt>0||ms||mk||gs||gk||ap>0)L.push([cd,String(x.name||'').slice(0,30),a,b,c,e,kk,sa,ta,tt,ms,mk,gs,gk,ap])});D[ds]=L});" +
     "if(!Object.keys(D).length)throw new Error('總表沒有讀到任何日期'+(bad.length?'（'+bad.join('；')+'）':''));" +
-    "var s=btoa(unescape(encodeURIComponent(JSON.stringify({v:5,t:f(now),d:D,ng:ng,w:bad.length?'這幾天沒讀到：'+bad.join('；'):''})))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');" +
+    "var s=btoa(unescape(encodeURIComponent(JSON.stringify({v:6,t:f(now),d:D,ng:ng,w:bad.length?'這幾天沒讀到：'+bad.join('；'):''})))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');" +
     "ov.textContent='讀取完成，正在開啟庫存效期 App…';location.href='" + app + "#portal='+s}catch(e){ov.remove();alert('讀取入口網站失敗：'+e.message+'\\n\\n請確認已經登入入口網站，並在入口網站的頁面（例如物管駕駛艙總表）按這個書籤')}})()";
   return 'javascript:' + encodeURIComponent(code);
 }
