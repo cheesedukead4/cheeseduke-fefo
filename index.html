@@ -129,6 +129,7 @@
     <div class="notice"><span id="portalFlow"></span>用<strong>品號</strong>對應產品，只同步 <strong id="portalPrefixText">CK、CC、CA、CL、CS、KA</strong> 開頭的品號（品名有「擺盤」的不需要，一律略過）。入口網站要 Google 登入，所以用書籤一鍵帶過來，不用抄數字。</div>
     <div id="portalKpis" class="grid-kpi"></div>
     <div class="panel"><div class="panel-head"><div><h2>怎麼同步</h2><p>電腦版 Chrome／Edge；手機沒有書籤列，請用電腦操作</p></div></div><div class="panel-body">
+      <p><button type="button" class="btn primary need-portal" data-action="portal-api-sync">用入口網站 API 同步（不用書籤）</button> <span class="helper">2026-12-01 起：雲端後端直接讀總表最近 14 天，結果跟書籤一樣；後端還沒設定金鑰時會提示，請改用下面的書籤。</span></p>
       <ol class="step-list">
         <li>第一次：把這顆按鈕<strong>拖曳到瀏覽器的書籤列</strong>（按 Ctrl+Shift+B 可以顯示書籤列）：<br><a class="btn primary bm-btn" id="portalBm" href="#portal" draggable="true">同步生產與出貨</a></li>
         <li>打開<a href="https://cheeseduke.flowings.app/logistics-console" target="_blank" rel="noopener">入口網站的總表</a>並登入（Google 登入），等表格出現。</li>

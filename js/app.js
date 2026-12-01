@@ -1481,7 +1481,7 @@ function renderAudit() {
     dist.length ? `<div class="notice warning"><strong>分布不同（總數一樣）${dist.length} 組</strong>：${esc(dist.map(d => `${productCodeOf(d.product)} ${d.pool === 'stock' ? '現貨' : '半成品'}`).join('、'))}。按「批次校正」會讓帳上的批號／效期照實盤調整（舊的減、對的加，總數不變，跟總表一致）。${edit ? ' <button type="button" class="btn small primary" data-action="audit-apply">批次校正</button>' : ''}</div>` : '',
     totals.length ? `<div class="notice danger"><strong>總數不同 ${totals.length} 組，請到總表（入口網站）修正</strong>，下次同步會以手動數字或隔夜差異帶進來；App 不另外調整，避免扣兩次：${esc(totals.map(t => `${t.product} ${t.kind} 帳上 ${fmt(t.book)}／實盤 ${fmt(t.cnt)}（${t.cnt > t.book ? '多' : '少'} ${fmt(Math.abs(clampQty(t.cnt - t.book)))}）`).join('；'))}</div>` : '',
     corr.length ? `<div class="notice">這張盤點單做過批次校正 ${corr.length} 筆增減（${esc(sess.appliedAt ? new Date(sess.appliedAt).toLocaleString('zh-TW') : '')}${sess.appliedBy ? '，' + esc(sess.appliedBy) : ''}），在「半成品／現貨增減」頁看得到。${editP ? ' <button type="button" class="btn small danger" data-action="audit-unapply">取消這張的批次校正</button>' : ''}</div>` : '',
-    editP ? `<div class="form-actions">${edit ? '<button type="button" class="btn small" data-action="audit-import">匯入實盤（Excel）</button><button type="button" class="btn small" data-action="audit-add">＋ 新增一列（帳上沒有的批號）</button><button type="button" class="btn small primary" data-action="audit-done">完成盤點</button>' : '<button type="button" class="btn small" data-action="audit-reopen">重新開啟</button>'}<button type="button" class="btn small danger" data-action="audit-delete">刪除盤點單</button></div>` : ''].join('');
+    editP ? `<div class="form-actions">${edit ? '<button type="button" class="btn small" data-action="audit-api">從入口網站匯入實盤</button><button type="button" class="btn small" data-action="audit-import">匯入實盤（Excel）</button><button type="button" class="btn small" data-action="audit-add">＋ 新增一列（帳上沒有的批號）</button><button type="button" class="btn small primary" data-action="audit-done">完成盤點</button>' : '<button type="button" class="btn small" data-action="audit-reopen">重新開啟</button>'}<button type="button" class="btn small danger" data-action="audit-delete">刪除盤點單</button></div>` : ''].join('');
   const q = clean($('auditFilter').value).toLowerCase();
   const show = p => { const gs = [p.gs, p.gm].filter(Boolean); if (auditMode === 'diff' && !gs.some(g => g.st === 'dist' || g.st === 'total' || [...p.stock, ...p.semi].some(x => x.count !== null && Math.abs(x.count - x.book) > 1e-7))) return false; if (auditMode === 'todo' && !gs.some(g => g.st === 'todo' || g.st === 'partial')) return false; return !q || p.product.toLowerCase().includes(q) || [...p.stock, ...p.semi].some(x => (x.batch || x.mfg || '').toLowerCase().includes(q)); };
   const rows = [];
@@ -1616,10 +1616,7 @@ async function auditXlsxImport(picked) {
   H.forEach((c, i) => { if (!/製作日/.test(c)) return; for (let j = i + 1; j < H.length; j++) { if (/製作日/.test(H[j])) break; if (/^(實盤|數量)/.test(H[j])) { pairs.push([i, j]); break; } } });
   if (!pairs.length) pairs.push([-1, col(/^實盤/) >= 0 ? col(/^實盤/) : col(/^數量/)]);
   const wide = pairs.length > 1;
-  // 帳上同一個產品、同一個製作日期只有一批 → 用帳上的批號、有效日期（例如切換前轉的現貨）
-  const bookBy = new Map();
-  for (const x of auditSheet(sess).prods.flatMap(p => [...p.stock, ...p.semi])) { if (!isDate(x.mfg) || x.batch === '期初現貨') continue; const k = x.product + '|' + x.mfg; if (!bookBy.has(k)) bookBy.set(k, []); bookBy.get(k).push(x); }
-  const ok = new Map(), errs = []; let last = null, nRows = 0;
+  const ctx = audImportCtx(sess), errs = ctx.errs; let last = null;
   for (let i = hi + 1; i < rows.length; i++) {
     const r = rows[i], g = c => (c >= 0 ? r[c] || '' : ''), code = g(cCode), name = g(cName), row = i + 1;
     let p = last;
@@ -1629,37 +1626,157 @@ async function auditXlsxImport(picked) {
       const at = wide ? `第 ${row} 列第 ${k + 1} 組` : `第 ${row} 列`, where = wide ? `${row} 列第 ${k + 1} 組` : `${row}`;
       if (!p) { errs.push(`${at}：找不到產品「${code || name || '（品號空白）'}」`); return; }
       const pc = productCodeOf(p.name), q = Number(qs); if (!Number.isFinite(q) || q < 0) { errs.push(`${at}：${pc} 數量「${qs}」不是 0 以上的數字`); return; }
-      const poolS = wide ? '' : g(cPool), es = wide ? '' : g(cExp);
-      let pool = /半成品/.test(poolS) ? 'semi' : 'stock', bt = !wide && pool === 'stock' ? cleanBatch(g(cBatch)) : '', mfg = audXlDate(ms, sess.date), exp = audXlDate(es, sess.date);
+      const poolS = wide ? '' : g(cPool), es = wide ? '' : g(cExp), mfg = audXlDate(ms, sess.date), exp = audXlDate(es, sess.date);
       if (ms && !mfg) { errs.push(`${at}：${pc} 製作日期「${ms}」看不懂`); return; }
       if (es && !exp) { errs.push(`${at}：${pc} 有效日期「${es}」看不懂`); return; }
-      if (bt === '期初現貨') { mfg = ''; exp = NO_EXPIRY; }
-      else {
-        if (!mfg) { errs.push(`${at}：${pc} 沒有填製作日期`); return; }
-        if (mfg > sess.date) { errs.push(`${at}：${pc} 製作日期 ${mfg} 比盤點日 ${sess.date} 晚`); return; }
-        const bk = !bt && !es ? (bookBy.get(p.name + '|' + mfg) || []).filter(x => !poolS || x.pool === pool) : [];
-        if (bk.length === 1) { pool = bk[0].pool; bt = pool === 'stock' ? bk[0].batch : ''; exp = bk[0].exp; }
-        else { if (pool === 'stock' && !bt) bt = auditAutoBatch(p.name, mfg); if (!exp) exp = auditAutoExp(p.name, pool, mfg); }
-      }
-      const key = auditKey(p.name, pool, bt, mfg, exp), o = ok.get(key);
-      if (o) { o.qty = clampQty(o.qty + q); o.rows.push(where); } else ok.set(key, { key, product: p.name, pool, batch: bt, mfg, exp, qty: q, rows: [where] });
-      nRows++;
+      audImportAdd(ctx, { p, pool: /半成品/.test(poolS) ? 'semi' : 'stock', poolGiven: !!poolS, bt: !wide ? cleanBatch(g(cBatch)) : '', mfg, exp, expGiven: !!es, q, at, where });
     });
   }
-  if (!ok.size && !errs.length) { toast('檔案裡沒有填任何實盤數量', true); return; }
+  await auditImportCommit(sess, ctx, file.name);
+}
+// 匯入實盤的共用部分：帳上同一個產品、同一個製作日期只有一批 → 用帳上的批號、有效日期（例如切換前轉的現貨）；
+// 沒有就自動帶（現貨：批號＝製作日〔切換日以前做的用切換日〕、有效日期＝製作日＋29）。同一個批號、有效日期的加在一起
+function audImportCtx(sess) {
+  const bookBy = new Map();
+  for (const x of auditSheet(sess).prods.flatMap(p => [...p.stock, ...p.semi])) { if (!isDate(x.mfg) || x.batch === '期初現貨') continue; const k = x.product + '|' + x.mfg; if (!bookBy.has(k)) bookBy.set(k, []); bookBy.get(k).push(x); }
+  return { sess, bookBy, ok: new Map(), errs: [] };
+}
+function audImportAdd(ctx, { p, pool = 'stock', poolGiven = false, bt = '', mfg = '', exp = '', expGiven = false, q, at, where }) {
+  const { sess, bookBy, ok, errs } = ctx, pc = productCodeOf(p.name);
+  if (pool !== 'stock') bt = '';
+  if (bt === '期初現貨') { mfg = ''; exp = NO_EXPIRY; }
+  else {
+    if (!mfg) { errs.push(`${at}：${pc} 沒有填製作日期`); return; }
+    if (mfg > sess.date) { errs.push(`${at}：${pc} 製作日期 ${mfg} 比盤點日 ${sess.date} 晚`); return; }
+    const bk = !bt && !expGiven ? (bookBy.get(p.name + '|' + mfg) || []).filter(x => !poolGiven || x.pool === pool) : [];
+    if (bk.length === 1) { pool = bk[0].pool; bt = pool === 'stock' ? bk[0].batch : ''; exp = bk[0].exp; }
+    else { if (pool === 'stock' && !bt) bt = auditAutoBatch(p.name, mfg); if (!exp) exp = auditAutoExp(p.name, pool, mfg); }
+  }
+  const key = auditKey(p.name, pool, bt, mfg, exp), o = ok.get(key);
+  if (o) { o.qty = clampQty(o.qty + q); o.rows.push(where); } else ok.set(key, { key, product: p.name, pool, batch: bt, mfg, exp, qty: q, rows: [where] });
+}
+async function auditImportCommit(sess, ctx, srcName, note = '', made = []) {
+  const { ok, errs } = ctx;
+  if (!ok.size && !errs.length) { toast('沒有任何實盤數量', true); return; }
   const list = [...ok.values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.mfg, b.mfg) || cmp(a.exp, b.exp));
   const lines = new Map(auditSheet(sess).prods.flatMap(p => [...p.stock, ...p.semi]).map(x => [x.key, x]));
   const existing = data.audits.filter(r => r.type === 'count' && r.session === sess.id);
   const nP = new Set(list.map(x => x.product)).size, total = sumQ(list, x => x.qty);
-  const tbl = list.length ? `<div class="table-scroll" style="max-height:320px"><table><thead><tr><th>品號</th><th>製作日期</th><th>批號</th><th>有效日期</th><th class="num">實盤</th><th>Excel 位置</th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(productCodeOf(x.product))}</td><td class="mono">${esc(x.mfg || '—')}</td><td class="mono">${esc(x.pool === 'stock' ? x.batch : '半成品')}</td><td class="mono">${esc(expShow(x.exp))}</td><td class="num">${fmt(x.qty)}</td><td>${esc(x.rows.join('、'))}${lines.has(x.key) ? '' : ' ' + badge('帳上沒有', 'due')}</td></tr>`).join('')}</tbody></table></div>` : '';
-  const res = await modal({ title: '匯入實盤：預覽', ok: list.length ? '匯入' : '關閉', wide: true, html: `<p>${esc(file.name)}：<strong>${list.length} 筆、${nP} 個品項、共 ${fmt(total)} 個</strong>匯入到 ${esc(sess.date)}（${sess.phase === 'start' ? '當天開始前' : '當天結束'}）的盤點單。同一個批號、有效日期的會加在一起。</p>${errs.length ? `<div class="notice danger"><strong>${errs.length} 筆有問題，不會匯入</strong>（改好 Excel 再匯一次）：<br>${errs.slice(0, 40).map(esc).join('<br>')}${errs.length > 40 ? `<br>…還有 ${errs.length - 40} 列` : ''}</div>` : ''}${tbl}${existing.length && list.length ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px"><input type="checkbox" id="ax-clear" checked> 先清空這張盤點單已經填的 ${existing.length} 筆實盤（重新匯入修正版時用；不勾＝只更新 Excel 裡有的）</label>` : ''}`,
+  const tbl = list.length ? `<div class="table-scroll" style="max-height:320px"><table><thead><tr><th>品號</th><th>製作日期</th><th>批號</th><th>有效日期</th><th class="num">實盤</th><th>來源位置</th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(productCodeOf(x.product))}</td><td class="mono">${esc(x.mfg || '—')}</td><td class="mono">${esc(x.pool === 'stock' ? x.batch : '半成品')}</td><td class="mono">${esc(expShow(x.exp))}</td><td class="num">${fmt(x.qty)}</td><td>${esc(x.rows.join('、'))}${lines.has(x.key) ? '' : ' ' + badge('帳上沒有', 'due')}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const res = await modal({ title: '匯入實盤：預覽', ok: list.length ? '匯入' : '關閉', wide: true, html: `${note ? `<p class="modal-note">${esc(note)}</p>` : ''}${made.length ? `<p class="modal-note">App 還沒有的品號會新增成產品：${esc(made.map(x => x.name).join('、'))}</p>` : ''}<p>${esc(srcName)}：<strong>${list.length} 筆、${nP} 個品項、共 ${fmt(total)} 個</strong>匯入到 ${esc(sess.date)}（${sess.phase === 'start' ? '當天開始前' : '當天結束'}）的盤點單。同一個批號、有效日期的會加在一起。</p>${errs.length ? `<div class="notice danger"><strong>${errs.length} 筆有問題，不會匯入</strong>（改好再匯一次）：<br>${errs.slice(0, 40).map(esc).join('<br>')}${errs.length > 40 ? `<br>…還有 ${errs.length - 40} 列` : ''}</div>` : ''}${tbl}${existing.length && list.length ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px"><input type="checkbox" id="ax-clear" checked> 先清空這張盤點單已經填的 ${existing.length} 筆實盤（重新匯入修正版時用；不勾＝只更新 Excel 裡有的）</label>` : ''}`,
     collect: b => ({ clear: !!(b.querySelector('#ax-clear') && b.querySelector('#ax-clear').checked) }) });
   if (!res || !list.length) return;
   act(() => {
+    if (made.length) FEStore.saveMany('products', made.filter(m => list.some(x => x.product === m.name)));
     if (res.clear) { const rm = existing.filter(r => !ok.has(r.key)).map(r => r.id); if (rm.length) FEStore.removeMany('audit', rm); }
     FEStore.saveMany('audit', list.map(x => { const line = lines.get(x.key), old = existing.find(r => r.key === x.key); return { id: `cnt-${sess.id}-${x.key}`, type: 'count', session: sess.id, date: sess.date, key: x.key, product: x.product, pool: x.pool, batch: x.batch, mfg: x.mfg || (line && line.mfg) || '', exp: x.exp, qty: x.qty, added: !line || !!line.added, ...(old ? { by: old.by, at: old.at, ...stampEdit() } : stampNew()) }; }));
     toast(`已匯入實盤 ${list.length} 筆、共 ${fmt(total)} 個${errs.length ? `；${errs.length} 筆有問題沒匯入` : ''}`, !!errs.length, 8000);
   });
+}
+/* ---------- 入口網站資料 API（2026-12-01 起；雲端後端轉呼叫，金鑰只在後端） ---------- */
+async function exportApi(kind, params) { const j = await FEAuth.api('export', { kind, ...params }); return j.data || {}; }
+const exportErr = e => e && e.code === 'unknown_action' ? '雲端後端還沒更新，要部署新版才能用入口網站 API' : ((e && e.message) || String(e));
+const whNo = c => String(c == null ? '' : c).replace(/^0+(?=\d)/, '');
+// API 的品號對到產品；App 沒有、但是同步的品號開頭（例如新的烙印組合品）就新增產品（跟入口網站同步一樣：單位「個」、預設保存天數）
+function apiProduct(code, name, made) {
+  const c = clean(code).toUpperCase(), nm0 = clean(name); let p = matchProductCell(c) || (nm0 ? matchProductCell(nm0) : null);
+  if (p) return p;
+  if (!CODE_RE.test(c) || !portalPrefixes().includes(codePrefix(c)) || isExcluded(`${c} ${nm0}`)) return null;
+  p = made.find(x => productCodeOf(x.name) === c);
+  if (!p) { const nm = `${c} ${nm0}`.trim(); p = { id: productId(nm), name: nm, unit: '個', shelfDays: data.settings.defaultShelf, lowStock: 0 }; made.push(p); }
+  return p;
+}
+// 盤點 API 的日期：收班後的庫存。當天結束的盤點＝那天；當天開始前＝前一天收班
+const audApiDate = sess => sess.phase === 'start' ? addDays(sess.date, -1) : sess.date;
+async function exportStocktake(date, wh) {
+  const d = await exportApi('stocktake', { date, warehouse: wh, prefix: portalPrefixes().join(',') });
+  const w = (d.warehouses || []).find(x => whNo(x.warehouseCode) === wh);
+  const rows = (d.rows || []).filter(r => whNo(r.warehouseCode) === wh);
+  return { w, rows, snap: d.snapshotTakenAt || '' };
+}
+const stocktakeNotReady = (w, date, name) => !w || w.status === 'missing' ? `入口網站沒有${name} ${date} 的盤點資料` : w.status === 'counting' ? `${name} ${date} 的盤點資料還沒好${name === '總公司' ? '（總表還沒鎖帳）' : '（門市盤點每天凌晨 2:00 拍快照）'}，晚一點再匯` : '';
+// 總公司盤點：從入口網站匯入實盤（倉庫 1；出產日是總表照先進先出算的，物管校正過的以校正為準）
+async function auditApiImport() {
+  const sess = auditSession(); if (!sess || sess.status === 'done' || sess.opening || !can('produce')) return;
+  const date = audApiDate(sess); toast(`正在從入口網站讀總公司 ${date} 收班後的庫存…`);
+  let st; try { st = await exportStocktake(date, '1'); } catch (e) { toast('讀不到盤點資料：' + exportErr(e), true, 9000); return; }
+  const nr = stocktakeNotReady(st.w, date, '總公司'); if (nr) { toast(nr, true, 9000); return; }
+  const ctx = audImportCtx(sess), made = [];
+  for (const r of st.rows) {
+    const code = clean(r.productCode), p = apiProduct(code, r.productName, made), q = Number(r.countQty), mfg = isDate(r.mfgDate) ? r.mfgDate : '';
+    const at = `${code} ${mfg || '（沒有製作日期）'}`;
+    if (!p) { ctx.errs.push(`${at}：App 沒有這個品號`); continue; }
+    if (!Number.isFinite(q) || q < 0) { ctx.errs.push(`${at}：數量不對`); continue; }
+    if (!q && !mfg) continue;
+    audImportAdd(ctx, { p, bt: mfg ? '' : '期初現貨', mfg, q, at, where: mfg ? `${productCodeOf(p.name)} 製 ${md(mfg)}` : `${productCodeOf(p.name)} 沒有製作日期` });
+  }
+  await auditImportCommit(sess, ctx, `入口網站 ${date} 總公司收班庫存`, st.w && st.w.note ? `入口網站註記：${st.w.note}` : '', made);
+}
+// 門市盤點：從入口網站匯入實盤（門市營運日誌或門市盤點試算表的快照）。批號照製作日自動帶（切換日以前做的用切換日）；
+// 可販售期：門市有填下架日期的照下架日期（＝可販售到），沒填照批號的日期（轉現貨日）當入貨日，保守
+async function shopAudApiImport(sid) {
+  const sess = shopAudSession(sid); if (!sess || sess.status === 'done' || !can(shopPerm(sid))) return;
+  const shop = SHOPS.find(x => x.id === sid), date = audApiDate(sess), name = shopName(sid);
+  toast(`正在從入口網站讀${name} ${date} 收班後的庫存…`);
+  let st; try { st = await exportStocktake(date, whNo(shop.pos)); } catch (e) { toast('讀不到盤點資料：' + exportErr(e), true, 9000); return; }
+  const nr = stocktakeNotReady(st.w, date, name + '門市'); if (nr) { toast(nr, true, 9000); return; }
+  const errs = [], items = [], made = [];
+  for (const r of st.rows) {
+    const code = clean(r.productCode), p = apiProduct(code, r.productName, made), q = Number(r.countQty);
+    const mfg = isDate(r.mfgDate) ? r.mfgDate : '', rm = isDate(r.removeDate) ? r.removeDate : '';
+    if (!p) { errs.push(`${code}：App 沒有這個品號`); continue; }
+    if (!Number.isFinite(q) || q < 0) { errs.push(`${code}：數量不對`); continue; }
+    const batch = mfg ? auditAutoBatch(p.name, mfg) : '';
+    let sf = rm ? addDays(rm, -(sellOf(p.name).days - 1)) : (batchDate(batch) || '');
+    if (sf && sf > sess.date) sf = sess.date;
+    items.push({ product: p.name, batch, mfg, rm, sf, fixed: !!rm, q, pre: Number(r.preorderQty) || 0 });
+  }
+  // 同一個產品＋批號：可販售期一樣的加在一起；不一樣的分開（第二個起 key 後面加入貨日）
+  const book = shopAudBook(sess), lines = new Map();
+  for (const it of items) {
+    const base = shopAudKey(it.product, it.batch);
+    let key = base, x = lines.get(base);
+    if (x && x.sf !== it.sf) { key = base + '|' + (it.sf || 'x'); x = lines.get(key); }
+    if (x) { x.q = clampQty(x.q + it.q); x.pre += it.pre; if (it.mfg && !x.mfgs.includes(it.mfg)) x.mfgs.push(it.mfg); }
+    else lines.set(key, { ...it, key, mfgs: it.mfg ? [it.mfg] : [] });
+  }
+  const list = [...lines.values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch) || cmp(a.sf, b.sf));
+  if (!list.length && !errs.length) { toast(`入口網站${name} ${date} 沒有任何庫存`, true); return; }
+  const existing = data.audits.filter(r => r.type === 'count' && r.session === sess.id), total = sumQ(list, x => x.q);
+  const tbl = list.length ? `<div class="table-scroll" style="max-height:320px"><table><thead><tr><th>品號</th><th>製作日期</th><th>批號</th><th>可販售到</th><th class="num">實盤</th><th></th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(productCodeOf(x.product))}</td><td class="mono">${esc(x.mfgs.map(md).join('、') || '—')}</td><td class="mono">${esc(x.batch || '批號不明')}</td><td class="mono">${esc(x.sf ? md(shopExpiryFor(x.product, x.sf)) : '照盤點日')}${x.fixed ? '（門市填的下架日）' : ''}</td><td class="num">${fmt(x.q)}${x.pre ? `（含預購 ${fmt(x.pre)}）` : ''}</td><td>${book.has(x.key) ? '' : badge('帳上沒有', 'due')}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const res = await modal({ title: `${name}門市：從入口網站匯入實盤`, ok: list.length ? '匯入' : '關閉', wide: true, html: `<p>入口網站 ${esc(date)} 收班後的庫存：<strong>${list.length} 列、共 ${fmt(total)} 個</strong>（實盤＝現貨＋預購），匯入到 ${esc(sess.date)}（${sess.phase === 'start' ? '當天開始前' : '當天結束'}）的盤點單。</p>${made.length ? `<p class="modal-note">App 還沒有的品號會新增成產品：${esc(made.map(x => x.name).join('、'))}</p>` : ''}<p class="modal-note">批號照製作日自動帶（${esc(stockFromDate() || '切換日')} 以前做的用切換日）；可販售到：門市有填下架日期的照下架日期，沒填的照批號的日期當入貨日（保守）。</p>${errs.length ? `<div class="notice danger"><strong>${errs.length} 筆沒匯入</strong>：<br>${errs.slice(0, 30).map(esc).join('<br>')}</div>` : ''}${tbl}${existing.length && list.length ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px"><input type="checkbox" id="sax-clear" checked> 先清空這張盤點單已經填的 ${existing.length} 筆實盤</label>` : ''}`,
+    collect: b => ({ clear: !!(b.querySelector('#sax-clear') && b.querySelector('#sax-clear').checked) }) });
+  if (!res || !list.length) return;
+  act(() => {
+    if (made.length) FEStore.saveMany('products', made.filter(m => list.some(x => x.product === m.name)));
+    if (res.clear) { const rm = existing.filter(r => !lines.has(r.key)).map(r => r.id); if (rm.length) FEStore.removeMany('audit', rm); }
+    FEStore.saveMany('audit', list.map(x => { const old = existing.find(r => r.key === x.key); return { id: `scnt-${sess.id}-${x.key}`, type: 'count', shop: sid, session: sess.id, date: sess.date, key: x.key, product: x.product, pool: 'stock', batch: x.batch, qty: x.q, added: !book.has(x.key), ...(x.sf ? { sellFrom: x.sf } : {}), ...(x.fixed ? { sfFixed: true } : {}), ...(x.mfgs.length ? { mfg: x.mfgs.join(',') } : {}), src: 'api', ...(old ? { by: old.by, at: old.at, ...stampEdit() } : stampNew()) }; }));
+    toast(`已匯入${name}實盤 ${list.length} 列、共 ${fmt(total)} 個`, false, 8000);
+  });
+}
+// 入口網站同步改用 API（不用書籤）：讀總表最近 14 天，轉成跟書籤第 6 版一樣的資料，照同一套規則存
+async function portalApiSync() {
+  if (!canPortal()) return;
+  const to = TODAY(), from = addDays(to, -PORTAL_DAYS);
+  toast(`正在從入口網站 API 讀總表 ${md(from)}～${md(to)}…`);
+  let d; try { d = await exportApi('daily-summary', { from, to, prefix: portalPrefixes().join(',') }); } catch (e) { toast('讀不到總表：' + exportErr(e), true, 9000); return; }
+  const N = v => Number(v) || 0, D = {}, ng = [];
+  for (const day of d.days || []) {
+    if (!isDate(day.date)) continue;
+    const L = [], rows = day.rows || [];
+    for (const r of rows) {
+      const code = clean(r.productCode); if (!code) continue;
+      // 現貨入庫＝當天生產（經半成品包裝的：生產轉現貨＋半成品轉現貨）＋包裝現貨增減；增減另外記，所以生產＝現貨入庫－增減
+      const adj = N(r.stockAdj), prod = Math.max(0, clampQty(N(r.stockIn) - adj)), row = [code, String(r.productName || '').slice(0, 30), 0, N(r.picked), N(r.openStock), N(r.prodToStock), N(r.semiToStock), 0, adj, 0, 0, N(r.manualStock), 0, N(r.gapStock), prod];
+      if (row.slice(3).some(v => v)) L.push(row);
+    }
+    if (rows.some(r => r.gapStock == null)) ng.push(day.date);
+    D[day.date] = L;
+  }
+  if (!Object.keys(D).length) { toast('入口網站沒有回傳任何日期的總表', true); return; }
+  const s = btoa(unescape(encodeURIComponent(JSON.stringify({ v: 6, t: to, d: D, ng, w: '' })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  try { sessionStorage.setItem(PORTAL_PENDING, s); } catch (e) { toast('瀏覽器不能暫存資料，請改用書籤', true); return; }
+  applyPortalPending();
 }
 // 當作期初（重新開始，2026-11-26 起）：實盤的每一列記成總公司的期初庫存（入帳日＝盤點隔天；當天開始前的盤點＝當天），
 // 起算日改成那天（書籤不會再帶入更早的日子），總表那天的期初現貨也不再帶入（避免重複）。要先清空那天以前的舊紀錄
@@ -2347,7 +2464,7 @@ function shopAudBook(sess) {
 function shopAudSheet(sess) {
   const book = shopAudBook(sess), counts = new Map(data.audits.filter(r => r.type === 'count' && r.session === sess.id).map(r => [r.key, r]));
   const lines = new Map([...book.values()].map(x => [x.key, { ...x, count: null, rec: null }]));
-  for (const [k, c] of counts) { const x = lines.get(k) || { key: k, product: c.product, batch: c.batch || '', book: 0, exps: new Set(), guess: false, added: true }; x.count = c.qty; x.rec = c; if (c.sellFrom) x.sellFrom = c.sellFrom; lines.set(k, x); }
+  for (const [k, c] of counts) { const x = lines.get(k) || { key: k, product: c.product, batch: c.batch || '', book: 0, exps: new Set(), guess: false, added: true }; x.count = c.qty; x.rec = c; if (c.sellFrom) x.sellFrom = c.sellFrom; if (c.sfFixed) x.sfFixed = true; lines.set(k, x); }
   const byP = new Map(); for (const x of lines.values()) { if (!byP.has(x.product)) byP.set(x.product, []); byP.get(x.product).push(x); }
   const prods = [...byP.entries()].map(([product, list]) => {
     list.sort((a, b) => (a.batch ? 0 : 1) - (b.batch ? 0 : 1) || cmp(batchDate(a.batch) || a.batch, batchDate(b.batch) || b.batch));
@@ -2376,7 +2493,7 @@ function renderShopAudit(sid) {
     : adj.length ? `<div class="notice">這張盤點單做過 ${adj.length} 筆調整（盤虧 ${adj.filter(r => r.type === 'loss').length} 筆、盤盈 ${adj.filter(r => r.type === 'in').length} 筆${sess.appliedAt ? `，${esc(new Date(sess.appliedAt).toLocaleString('zh-TW'))}` : ''}${sess.appliedBy ? '，' + esc(sess.appliedBy) : ''}），在「入貨／銷售／報廢匯入」分頁的紀錄看得到。${editP ? ` <button type="button" class="btn small danger" data-action="shop-aud-unapply" data-shop="${sid}">取消這張的調整</button>` : ''}</div>`
     : [need.length ? `<div class="notice warning"><strong>跟帳上不一樣 ${need.length} 項</strong>：${esc(need.map(p => `${productCodeOf(p.product)}（帳上 ${fmt(p.g.book)}／實盤 ${fmt(p.g.cnt)}）`).join('、'))}。按「套用盤點結果」會讓帳上照實盤：少的記成盤虧、多的記成盤盈（門市沒有總表，App 直接調整）。還沒盤完的品項不會調整。${editP ? ' <button type="button" class="btn small primary" data-action="shop-aud-apply" data-shop="' + sid + '">套用盤點結果</button>' : ''}</div>` : '',
        editP && prods.some(p => p.g.counted) ? `<div class="notice"><strong>歸零重來（當作期初）</strong>：不跟舊帳比，${esc(sess.phase === 'start' ? addDays(sess.date, -1) : sess.date)}（含）以前的門市紀錄全部不算，帳上直接等於這次實盤；隔天起照常記，盤點後才入庫的照入庫日算。適合第一次盤點或帳亂掉想重新開始時用。 <button type="button" class="btn small danger" data-action="shop-aud-reset" data-shop="${sid}">歸零重來</button></div>` : ''].join(''),
-    editP ? `<div class="form-actions">${edit ? `<button type="button" class="btn small" data-action="shop-aud-add" data-shop="${sid}">＋ 新增一列（帳上沒有的批號）</button><button type="button" class="btn small primary" data-action="shop-aud-done" data-shop="${sid}">完成盤點</button>` : `<button type="button" class="btn small" data-action="shop-aud-reopen" data-shop="${sid}">重新開啟</button>`}<button type="button" class="btn small danger" data-action="shop-aud-delete" data-shop="${sid}">刪除盤點單</button></div>` : ''].join('');
+    editP ? `<div class="form-actions">${edit ? `<button type="button" class="btn small" data-action="shop-aud-api" data-shop="${sid}">從入口網站匯入實盤</button><button type="button" class="btn small" data-action="shop-aud-add" data-shop="${sid}">＋ 新增一列（帳上沒有的批號）</button><button type="button" class="btn small primary" data-action="shop-aud-done" data-shop="${sid}">完成盤點</button>` : `<button type="button" class="btn small" data-action="shop-aud-reopen" data-shop="${sid}">重新開啟</button>`}<button type="button" class="btn small danger" data-action="shop-aud-delete" data-shop="${sid}">刪除盤點單</button></div>` : ''].join('');
   const q = clean($('saudFilter-' + sid).value).toLowerCase();
   const show = p => { if (mode === 'diff' && !(p.g.st === 'dist' || p.g.st === 'total' || p.list.some(x => x.count !== null && Math.abs(x.count - x.book) > 1e-7))) return false; if (mode === 'todo' && !(p.g.st === 'todo' || p.g.st === 'partial')) return false; return !q || p.product.toLowerCase().includes(q) || p.list.some(x => x.batch.toLowerCase().includes(q)); };
   const rows = [];
@@ -2388,7 +2505,7 @@ function renderShopAudit(sid) {
       // 帳上沒有的批號（實盤新增）：照填的入貨日，沒填就照批號的製造日期（轉現貨日）推算可販售到；都沒有用盤點日
       const sf0 = x.added ? ((x.sellFrom || batchDate(x.batch) || sess.date) > sess.date ? sess.date : (x.sellFrom || batchDate(x.batch) || sess.date)) : '';
       const gone = exps.length ? exps[0] < sess.date : x.added && shopExpiryFor(p.product, sf0) < sess.date;
-      const expTxt = exps.length ? exps.map(md).join('、') : x.added ? `${md(shopExpiryFor(p.product, sf0))}（照${x.sellFrom ? '入貨日' : batchDate(x.batch) ? '批號' : '盤點日'} ${md(sf0)} 推算）` : '—';
+      const expTxt = exps.length ? exps.map(md).join('、') : x.added ? (x.sfFixed && x.sellFrom ? `${md(shopExpiryFor(p.product, x.sellFrom))}（門市填的下架日）` : `${md(shopExpiryFor(p.product, sf0))}（照${x.sellFrom ? '入貨日' : batchDate(x.batch) ? '批號' : '盤點日'} ${md(sf0)} 推算）`) : '—';
       rows.push(`<tr>${td(`<span class="mono">${esc(x.batch || '批號不明')}</span>${x.guess ? ' ' + badge('推定', 'other') : ''}${x.added ? ' ' + badge('實盤新增', 'due') : ''}`)}${td(`<span class="mono">${esc(expTxt)}</span>${gone ? ' ' + badge('已過期', 'expired') : ''}`)}<td class="num">${fmt(x.book)} ${u}</td><td class="num">${edit ? `<input class="aud-in" type="number" inputmode="numeric" min="0" step="1" value="${x.count === null ? '' : esc(x.count)}" placeholder="未盤" data-saud="${esc(x.key)}" data-shop="${sid}" aria-label="${esc(p.product)} ${esc(x.batch || '批號不明')} 實盤">` : (x.count === null ? '—' : fmt(x.count))}</td><td class="num">${d === null ? '—' : Math.abs(d) < 1e-7 ? badge('0', 'ok') : badge((d > 0 ? '＋' : '－') + fmt(Math.abs(d)), 'bad')}</td></tr>`);
     }
   }
@@ -2463,10 +2580,10 @@ async function shopAudReset(sid) {
   const { prods } = shopAudSheet(sess), lines = prods.flatMap(pr => pr.list).filter(x => x.count !== null && x.count > 1e-7), unc = prods.filter(pr => pr.g.st === 'todo' || pr.g.st === 'partial');
   if (!lines.length) { toast('還沒有填任何實盤數量', true); return; }
   const date = sess.date, phase = sess.phase === 'start' ? 'open' : 'close', cut = sess.phase === 'start' ? addDays(date, -1) : date, who = myName(), at = nowIso();
-  // 入貨日（可販售期第 1 天）：帳上有這個批號的用帳上那批的入貨日；實盤新增的用填的入貨日；都沒有用批號的製造日期；再沒有用盤點日
+  // 入貨日（可販售期第 1 天）：門市填了下架日期的（入口網站匯入）照下架日期回推；帳上有這個批號的用帳上那批的入貨日；實盤新增的用填的入貨日；都沒有用批號的製造日期；再沒有用盤點日
   const lotDate = new Map(); for (const l of shopLedger(sid).lots) if (l.batch && l.left > 1e-7) { const k = l.product + '|' + l.batch; if (!lotDate.has(k) || l.date < lotDate.get(k)) lotDate.set(k, l.date); }
   let n = 0;
-  const recs = lines.map(x => { let sf = (x.batch && lotDate.get(x.product + '|' + x.batch)) || x.sellFrom || batchDate(x.batch) || date; if (sf > date) sf = date; return { id: `saud-${sess.id}-${++n}`, shop: sid, type: 'in', date, fromDate: date, product: x.product, quantity: x.count, batch: x.batch || '', sellFrom: sf, expiryDate: shopExpiryFor(x.product, sf), aud: sess.id, first: true, phase, note: `期初（${date} 盤點歸零重來）`, seq: nextSeq(), by: who, at }; });
+  const recs = lines.map(x => { let sf = (x.sfFixed && x.sellFrom) || (x.batch && lotDate.get(x.product + '|' + x.batch)) || x.sellFrom || batchDate(x.batch) || date; if (sf > date) sf = date; return { id: `saud-${sess.id}-${++n}`, shop: sid, type: 'in', date, fromDate: date, product: x.product, quantity: x.count, batch: x.batch || '', sellFrom: sf, expiryDate: shopExpiryFor(x.product, sf), aud: sess.id, first: true, phase, note: `期初（${date} 盤點歸零重來）`, seq: nextSeq(), by: who, at }; });
   if (!await modal({ title: `${shopName(sid)}門市：歸零重來`, ok: '歸零重來', danger: true, html: `<p><strong>${esc(cut)}（含）以前的${esc(shopName(sid))}門市紀錄全部不算</strong>（入貨、銷售、報廢、領取都保留，但不扣、不算缺口），帳上直接等於這次實盤：${recs.length} 個批號、共 ${fmt(sumQ(recs))} 個，記成期初。</p><p>從 ${esc(sess.phase === 'start' ? date : addDays(date, 1))} 起照常記：盤點後才入庫的貨（例如盤點日排單、隔天才到）匯入調整明細表時照入庫日記成入貨，品名用揀貨總表的。</p>${unc.length ? `<p class="modal-note">還沒盤完的 ${unc.length} 項，沒填的批號當成 0：${esc(unc.slice(0, 10).map(pr => productCodeOf(pr.product)).join('、'))}${unc.length > 10 ? '…' : ''}</p>` : ''}<p class="modal-note">之後可以按「取消這張的調整」還原。</p>` })) return;
   act(() => { FEStore.saveMany('shop', recs); FEStore.save('audit', { ...sess, reset: true, appliedAt: Date.now(), appliedBy: who, ...stampEdit() }); toast(`${shopName(sid)}已歸零重來：期初 ${fmt(sumQ(recs))} 個（${recs.length} 個批號），${cut} 以前的紀錄不再算`, false, 9000); });
 }
@@ -3126,6 +3243,8 @@ async function handleAction(el) {
   if (a === 'audit-xlsx') return auditXlsxDownload(false);
   if (a === 'audit-xlsx-blank') return auditXlsxDownload(true);
   if (a === 'audit-import') return auditXlsxImport();
+  if (a === 'audit-api') return auditApiImport();
+  if (a === 'portal-api-sync') return portalApiSync();
   if (a === 'rcv-pick') return rcvPick(el.dataset.shop, id, el.dataset.batch);
   if (a === 'rcv-confirm') return rcvConfirm(el.dataset.shop, id, el);
   if (a === 'ocr-slip') { const f = $('ocrFile-' + el.dataset.shop); if (f) { f.value = ''; f.click(); } return; }
@@ -3139,7 +3258,7 @@ async function handleAction(el) {
   if (a === 'audit-open-undo') return auditOpeningUndo();
   if (a === 'pend-confirm') { const sid = el.dataset.shop, r = data.shops.find(x => x.id === el.dataset.id && x.shop === sid); if (!r || !can(shopPerm(sid))) return; const sel = el.closest('tr') && el.closest('tr').querySelector('[data-pendsel]'), pn = sel && sel.value; if (!pn || !getProduct(pn)) return; act(() => { const { pend: _p, ...rest } = r; FEStore.save('shop', { ...rest, product: pn, expiryDate: shopExpiryFor(pn, r.date), note: '入庫單多收（門市確認品項）', ...stampEdit() }); toast(`已確認品項：${pn}`); }); return; }
   if (a.startsWith('shop-aud-')) { const sid = el.dataset.shop, k = a.slice(9);
-    if (k === 'new') return shopAudNew(sid); if (k === 'open') { shopAudSel[sid] = el.dataset.id; return scheduleRender(); } if (k === 'add') return shopAudAddLine(sid); if (k === 'apply') return shopAudApply(sid); if (k === 'reset') return shopAudReset(sid); if (k === 'unapply') return shopAudUnapply(sid);
+    if (k === 'new') return shopAudNew(sid); if (k === 'open') { shopAudSel[sid] = el.dataset.id; return scheduleRender(); } if (k === 'add') return shopAudAddLine(sid); if (k === 'api') return shopAudApiImport(sid); if (k === 'apply') return shopAudApply(sid); if (k === 'reset') return shopAudReset(sid); if (k === 'unapply') return shopAudUnapply(sid);
     if (k === 'done') return shopAudStatus(sid, 'done'); if (k === 'reopen') return shopAudStatus(sid, 'open'); if (k === 'delete') return shopAudDelete(sid); if (k === 'csv') return shopAudCsv(sid); return; }
   if (a === 'chk-go') { const v = el.dataset.view, d = el.dataset.date; if (v === 'allocations') { if (isDate(d)) allocDate = d; return go('allocations'); } if (v.startsWith('shop-')) { const sid = v.slice(5); if (isDate(d)) { rcvDate[sid] = d; } return go(v); } return go(v); }
   if (a.startsWith('detail-')) return openDetail(a.slice(7), id);
