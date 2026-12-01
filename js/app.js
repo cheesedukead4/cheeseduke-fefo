@@ -749,7 +749,7 @@ function renderDailyCheck(today, ledger) {
       if (rv && R) { const extra = clampQty(sumQ(Object.values(R.surplus[d] || {}), q => q)); if (extra > 1e-7) g2.push(link('shop-' + s.id, d, flag(B(`${s.name}入庫多 ${fmt(extra)}`, 'due', `${md(d)} 的入庫單有、App 的入貨沒有：${Object.entries(R.surplus[d]).map(([c, q]) => `${c}×${fmt(q)}`).join('、')}。重新匯入那天的調整明細表會照入庫單補記`), true))); }
       if (gotP.length) g2.push(link('shop-' + s.id, d, B(`${s.name}多收 ${fmt(sumQ(gotP))}（已補記）`, 'other', `入庫單多收、門市確認過品項：${gotP.map(r => `${r.product}×${fmt(r.quantity)}`).join('、')}`)));
       const pendR = recs.filter(r => r.type === 'in' && r.pend);
-      if (pendR.length) g2.push(link('shop-' + s.id, d, flag(B(`${s.name}品項待確認 ${fmt(sumQ(pendR))}`, 'due', `入庫單多收、揀貨總表找不到品名（入庫單沒有烙印）：${pendR.map(r => `${baseCode(r.product)}×${fmt(r.quantity)}`).join('、')}。請到${s.name}門市頁的「門市入貨確認」選實際是一般品還是哪一種烙印`), true)));
+      if (pendR.length) g2.push(link('shop-' + s.id, d, B(`${s.name}品項待確認 ${fmt(sumQ(pendR))}`, 'due', `入庫單多收、找不到含烙印的品名（入庫單沒有烙印），先記成一般品：${pendR.map(r => `${baseCode(r.product)}×${fmt(r.quantity)}`).join('、')}`)));
       if (R && [d, addDays(d, 1), addDays(d, 2)].every(x => sysMark(x)) && R.need[d]) {
         const done = {}; for (const r of recs) if (r.type === 'short') { const c = baseCode(r.product); done[c] = clampQty((done[c] || 0) + r.quantity); }
         const miss = clampQty(sumQ(Object.entries(R.need[d]), ([c, q]) => Math.max(0, q - (done[c] || 0)))), cut = clampQty(sumQ(Object.values(done), q => q));
@@ -2073,7 +2073,7 @@ function factoryBatches(product) {
 function shopSectionHtml(s) {
   const id = s.id, n = esc(s.name);
   return `<section id="shop-${id}" class="section">
-    <div class="stabs" id="stabs-${id}" role="tablist" aria-label="${n}門市分頁"><button type="button" role="tab" data-stab="recv">門市入貨確認</button><button type="button" role="tab" data-stab="entry">入貨／銷售／報廢匯入</button><button type="button" role="tab" data-stab="stock">門市庫存</button><button type="button" role="tab" data-stab="audit">門市盤點</button></div>
+    <div class="stabs" id="stabs-${id}" role="tablist" aria-label="${n}門市分頁" hidden><button type="button" role="tab" data-stab="recv">門市入貨確認</button><button type="button" role="tab" data-stab="entry">入貨／銷售／報廢匯入</button><button type="button" role="tab" data-stab="stock">門市庫存</button><button type="button" role="tab" data-stab="audit">門市盤點</button></div>
     <div class="shop-pane" data-pane="recv">
     <div class="panel"><div class="panel-head"><div><h2>${n}門市入貨確認</h2><p id="rcvInfo-${id}"></p></div><div class="toolbar"><button type="button" class="btn small primary need-shop_${id}" data-action="ocr-slip" data-shop="${id}" title="用手機拍門市出庫單，自動讀品號、數量、製造日期，換成批號">拍出庫單辨識</button><input type="file" id="ocrFile-${id}" accept="image/*" capture="environment" hidden><button type="button" class="btn small need-storeout" data-action="store-out" title="讀揀貨總表的排單表，把各門市的出庫量帶入成入貨（批號自動推定）">從揀貨總表帶入入貨</button><input id="rcvDate-${id}" class="search" type="date" aria-label="入貨日期"></div></div><div id="rcvList-${id}" class="table-scroll"></div></div>
     </div>
@@ -2090,6 +2090,7 @@ function shopSectionHtml(s) {
     <div class="panel"><div class="panel-head"><div><h2>${n}門市入貨／銷售／報廢紀錄</h2><p id="shopRecCount-${id}"></p></div><div class="toolbar"><input id="shopRecFilter-${id}" class="search" type="search" placeholder="搜尋日期／產品／批號／備註" aria-label="搜尋${n}門市紀錄"><button type="button" class="btn small" data-action="csv-shop" title="三間門市的紀錄一起匯出">匯出 CSV</button></div></div><div id="shopRecs-${id}" class="table-scroll"></div></div>
     </div>
     <div class="shop-pane" data-pane="stock">
+    <div class="notice">門市的銷售、領取、入庫照總公司<strong>統一上傳</strong>的交易明細表、調整明細表記帳（總公司的出貨批號也一起更新）。<button type="button" class="btn small need-ship" data-action="sys-import">匯入系統報表</button></div>
     <div class="notice"><span id="shopRule-${id}"></span> <button type="button" class="btn small need-setting" data-action="shop-rule">修改可販售期</button></div>
     <div id="shopKpi-${id}" class="grid-kpi"></div>
     <div class="panel"><div class="panel-head"><div><h2>${n}門市庫存（依批號）</h2><p id="shopCount-${id}"></p></div><div class="toolbar"><div class="seg" id="shopSeg-${id}" role="group" aria-label="到期篩選"><button type="button" data-smode="all" class="on">全部</button><button type="button" data-smode="soon"><span class="seg-lab">快到期</span><span class="seg-n" hidden></span></button><button type="button" data-smode="expired">已過期<span class="seg-n" hidden></span></button></div><input id="shopFilter-${id}" class="search" type="search" placeholder="搜尋產品／批號" aria-label="搜尋${n}門市庫存"></div></div><div id="shopStock-${id}" class="table-scroll"></div></div>
@@ -2100,9 +2101,10 @@ function shopSectionHtml(s) {
     </div>
   </section>`;
 }
-// 門市頁的四個分頁：recv 門市入貨確認｜entry 入貨／銷售／報廢匯入｜stock 門市庫存｜audit 門市盤點（記在這台瀏覽器）
-const SHOP_TABS = ['recv', 'entry', 'stock', 'audit'];
-const shopTab = Object.fromEntries(SHOPS.map(x => { let t = 'recv'; try { t = localStorage.getItem('fe_shoptab_' + x.id) || 'recv'; } catch (e) {} return [x.id, SHOP_TABS.includes(t) ? t : 'recv']; }));
+// 門市頁的分頁：recv 門市入貨確認｜entry 入貨／銷售／報廢匯入｜stock 門市庫存｜audit 門市盤點
+// 2026-12-01 起只留「門市庫存」：交易明細表、調整明細表由總公司在「匯入系統報表」統一上傳，其他三個分頁先收起來（畫面還在、只是不顯示，分頁列也藏起來）
+const SHOP_TABS = ['stock'];
+const shopTab = Object.fromEntries(SHOPS.map(x => [x.id, 'stock']));
 function applyShopTab(sid) {
   const sec = $('shop-' + sid); if (!sec) return;
   sec.querySelectorAll('[data-stab]').forEach(b => { const on = b.dataset.stab === shopTab[sid]; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
@@ -2128,7 +2130,7 @@ function renderShops(today) {
     const id = s.id, L = shopLedger(id), mode = shopMode[id], plan = shopBatchPlan();
     renderReceive(id, plan);
     try { renderShopAudit(id); } catch (e) { console.error('門市盤點', e); }
-    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>入貨那天算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。入貨會從<strong>揀貨總表</strong>帶入門市出庫，入貨日＝排單日（同步入口網站時一起帶，或按「從揀貨總表帶入入貨」；最近 3 天漏掉的會補），批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售、報廢可以指定批號，沒指定就從最早到期的扣；過了可販售期的不能銷售，只能報廢。`;
+    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>入貨那天算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。入貨日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
     // 庫存：每個品號一列，每個「批號＋到期日」一個標籤（只算今天以前入貨的）
     const byP = new Map();
     for (const l of L.lots) {
