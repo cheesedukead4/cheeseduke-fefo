@@ -2173,13 +2173,15 @@ function renderShops(today) {
       if (!(l.left > 0) || l.date > today) continue;
       const so = sellOf(l.product), left = dayDiff(today, l.expiry); if (left < 0) continue;
       const nDay = so.days - left; if (nDay < so.warnFrom - 1) continue;
-      const m = dayM.get(nDay) || new Map(); m.set(l.product, clampQty((m.get(l.product) || 0) + l.left)); dayM.set(nDay, m);
+      // 同一天、同一個產品、同一個批號一列（批號照門市確認的；沒確認的是推定，期初現貨／批號不明照寫）
+      const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, q: 0 };
+      x.q = clampQty(x.q + l.left); m.set(k, x); dayM.set(nDay, m);
     }
     const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
     $('shopDaysInfo-' + id).textContent = `入貨那天算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
     $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
-      const items = [...dayM.get(nDay)].sort((a, b) => productOrder(a[0], b[0]));
-      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x[1]))} 個</span></div><ul>${items.map(([p, q]) => { const so = sellOf(p), last = nDay >= so.days; return `<li title="${esc(p)}"><span>${esc(shortName(p))}</span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
+      const items = [...dayM.get(nDay).values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch));
+      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? '（推定：照總公司出貨扣批）' : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
     }).join('')}</div>` : '<p class="who">沒有快到期的庫存</p>';
     // 紀錄：每個品號一列
     const groups = groupByProduct(recs.map(r => ({ ...r, kind: shopTypeLabel(r), btxt: r.type === 'in' ? shopInText(r, plan) : r.batch })), $('shopRecFilter-' + id).value, ['date', 'kind', 'note', 'btxt', 'expiryDate']);
