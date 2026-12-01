@@ -252,7 +252,8 @@ function calculateLedger(asOf = '9999-12-31', st = data) {
   const events = [], prio = { production: 0, convert: 1, shipment: 2 };
   // 總公司盤點「當作期初」（重新開始）：那天以前的紀錄不再算（同一天其他的期初也不算，避免重複）
   const cut = hqOpenCut(st);
-  for (const x of st.opening) if (x.entryDate <= asOf && !(cut && x.entryDate <= cut && !String(x.id).startsWith('aud-open-'))) events.push({ date: x.entryDate, priority: 0, seq: x.seq || 0, type: 'opening', item: x });
+  // 期初庫存在那天最先入帳（比當天一開始的隔夜差異還早，例如當作期初那天的隔夜差異要扣得到期初）
+  for (const x of st.opening) if (x.entryDate <= asOf && !(cut && x.entryDate <= cut && !String(x.id).startsWith('aud-open-'))) events.push({ date: x.entryDate, priority: -2, seq: x.seq || 0, type: 'opening', item: x });
   for (const x of st.movements) if (x.date <= asOf && !(cut && x.date < cut)) events.push({ date: x.date, priority: x.type === 'adjust' ? adjPriority(x) : prio[x.type] ?? 2, seq: x.seq || 0, type: x.type, item: x });
   events.sort((a, b) => cmp(a.date, b.date) || a.priority - b.priority || a.seq - b.seq || cmp(String(a.item.id), String(b.item.id)));
   const lots = [], shipments = new Map(), converts = new Map(), adjusts = new Map(), byProduct = new Map(), packPool = new Map();
