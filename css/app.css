@@ -218,6 +218,11 @@ html.auth-locked .app{display:none}
 .stabs{display:flex;gap:4px;margin:0 0 18px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
 .stabs::-webkit-scrollbar{display:none}
 .stabs[hidden]{display:none}
+.day-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.day-col{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--surface)}
+.day-col-head{font-weight:700;margin:0 0 8px;color:var(--accent-ink)}
+.day-col ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.day-col li{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
 .stabs button{border:0;background:transparent;padding:10px 16px;font-size:14px;font-weight:700;color:var(--muted);border-bottom:3px solid transparent;margin-bottom:-1px;white-space:nowrap;cursor:pointer}
 .stabs button:hover{color:var(--ink-2)}
 .stabs button.on{color:var(--accent-ink);border-bottom-color:var(--accent)}

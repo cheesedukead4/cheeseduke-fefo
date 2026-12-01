@@ -2093,6 +2093,7 @@ function shopSectionHtml(s) {
     <div class="notice">門市的銷售、領取、入庫照總公司<strong>統一上傳</strong>的交易明細表、調整明細表記帳（總公司的出貨批號也一起更新）。<button type="button" class="btn small need-ship" data-action="sys-import">匯入系統報表</button></div>
     <div class="notice"><span id="shopRule-${id}"></span> <button type="button" class="btn small need-setting" data-action="shop-rule">修改可販售期</button></div>
     <div id="shopKpi-${id}" class="grid-kpi"></div>
+    <div class="panel"><div class="panel-head"><div><h2>${n}快到期（依第幾天）</h2><p id="shopDaysInfo-${id}"></p></div></div><div id="shopDays-${id}" class="panel-body"></div></div>
     <div class="panel"><div class="panel-head"><div><h2>${n}門市庫存（依批號）</h2><p id="shopCount-${id}"></p></div><div class="toolbar"><div class="seg" id="shopSeg-${id}" role="group" aria-label="到期篩選"><button type="button" data-smode="all" class="on">全部</button><button type="button" data-smode="soon"><span class="seg-lab">快到期</span><span class="seg-n" hidden></span></button><button type="button" data-smode="expired">已過期<span class="seg-n" hidden></span></button></div><input id="shopFilter-${id}" class="search" type="search" placeholder="搜尋產品／批號" aria-label="搜尋${n}門市庫存"></div></div><div id="shopStock-${id}" class="table-scroll"></div></div>
     </div>
     <div class="shop-pane" data-pane="audit">
@@ -2165,6 +2166,21 @@ function renderShops(today) {
       ['快到期', `${nSoon} 項`, nSoon ? '請優先銷售' : '沒有', nSoon ? 'warn' : ''],
       ['已過期', `${nExp} 項`, nExp ? '請報廢下架' : '沒有', nExp ? 'bad' : ''],
     ].map(([l, v, d, c]) => `<article class="kpi ${c}"><div class="kpi-label">${esc(l)}</div><div class="kpi-value" style="font-size:20px">${esc(v)}</div><div class="kpi-desc">${esc(d)}</div></article>`).join('');
+    // 快到期依第幾天（跟營運日誌的「即期商品」一樣分欄：第 15 天、第 14 天…，最急的在左邊）：
+    // 入貨那天算第 1 天；從提醒日的前一天起列出（蛋糕第 10 天起、生巧第 6 天起），過期的不列（在「已過期」）
+    const dayM = new Map();
+    for (const l of L.lots) {
+      if (!(l.left > 0) || l.date > today) continue;
+      const so = sellOf(l.product), left = dayDiff(today, l.expiry); if (left < 0) continue;
+      const nDay = so.days - left; if (nDay < so.warnFrom - 1) continue;
+      const m = dayM.get(nDay) || new Map(); m.set(l.product, clampQty((m.get(l.product) || 0) + l.left)); dayM.set(nDay, m);
+    }
+    const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
+    $('shopDaysInfo-' + id).textContent = `入貨那天算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
+    $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
+      const items = [...dayM.get(nDay)].sort((a, b) => productOrder(a[0], b[0]));
+      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x[1]))} 個</span></div><ul>${items.map(([p, q]) => { const so = sellOf(p), last = nDay >= so.days; return `<li title="${esc(p)}"><span>${esc(shortName(p))}</span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
+    }).join('')}</div>` : '<p class="who">沒有快到期的庫存</p>';
     // 紀錄：每個品號一列
     const groups = groupByProduct(recs.map(r => ({ ...r, kind: shopTypeLabel(r), btxt: r.type === 'in' ? shopInText(r, plan) : r.batch })), $('shopRecFilter-' + id).value, ['date', 'kind', 'note', 'btxt', 'expiryDate']);
     const unkN = recs.filter(r => shopUnknownQ(r, plan) > 0).length;
