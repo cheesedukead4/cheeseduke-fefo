@@ -1636,9 +1636,9 @@ async function auditXlsxImport(picked) {
 }
 // 匯入實盤的共用部分：帳上同一個產品、同一個製作日期只有一批 → 用帳上的批號、有效日期（例如切換前轉的現貨）；
 // 沒有就自動帶（現貨：批號＝製作日〔切換日以前做的用切換日〕、有效日期＝製作日＋29）。同一個批號、有效日期的加在一起
-function audImportCtx(sess) {
+function audImportCtx(sess, noBook = false) {
   const bookBy = new Map();
-  for (const x of auditSheet(sess).prods.flatMap(p => [...p.stock, ...p.semi])) { if (!isDate(x.mfg) || x.batch === '期初現貨') continue; const k = x.product + '|' + x.mfg; if (!bookBy.has(k)) bookBy.set(k, []); bookBy.get(k).push(x); }
+  if (!noBook) for (const x of auditSheet(sess).prods.flatMap(p => [...p.stock, ...p.semi])) { if (!isDate(x.mfg) || x.batch === '期初現貨') continue; const k = x.product + '|' + x.mfg; if (!bookBy.has(k)) bookBy.set(k, []); bookBy.get(k).push(x); }
   return { sess, bookBy, ok: new Map(), errs: [] };
 }
 function audImportAdd(ctx, { p, pool = 'stock', poolGiven = false, bt = '', mfg = '', exp = '', expGiven = false, q, at, where }) {
@@ -1701,8 +1701,9 @@ async function auditApiImport() {
   const date = audApiDate(sess); toast(`正在從入口網站讀總公司 ${date} 收班後的庫存…`);
   let st; try { st = await exportStocktake(date, '1'); } catch (e) { toast('讀不到盤點資料：' + exportErr(e), true, 9000); return; }
   const nr = stocktakeNotReady(st.w, date, '總公司'); if (nr) { toast(nr, true, 9000); return; }
-  const ctx = audImportCtx(sess), made = [];
+  const ctx = audImportCtx(sess, true), made = []; let skipX = 0;
   for (const r of st.rows) {
+    if (isExcluded(`${r.productCode} ${r.productName}`)) { skipX++; continue; }
     const code = clean(r.productCode), p = apiProduct(code, r.productName, made), q = Number(r.countQty), mfg = isDate(r.mfgDate) ? r.mfgDate : '';
     const at = `${code} ${mfg || '（沒有製作日期）'}`;
     if (!p) { ctx.errs.push(`${at}：App 沒有這個品號`); continue; }
@@ -1710,7 +1711,7 @@ async function auditApiImport() {
     if (!q && !mfg) continue;
     audImportAdd(ctx, { p, bt: mfg ? '' : '期初現貨', mfg, q, at, where: mfg ? `${productCodeOf(p.name)} 製 ${md(mfg)}` : `${productCodeOf(p.name)} 沒有製作日期` });
   }
-  await auditImportCommit(sess, ctx, `入口網站 ${date} 總公司收班庫存`, st.w && st.w.note ? `入口網站註記：${st.w.note}` : '', made);
+  await auditImportCommit(sess, ctx, `入口網站 ${date} 總公司收班庫存`, [st.w && st.w.note ? `入口網站註記：${st.w.note}` : '', skipX ? `擺盤 ${skipX} 筆略過（App 不算擺盤）` : '', '批號、有效日期照規則自動帶（不參考帳上舊資料）；沒有出產日的記成「期初現貨」（沒有效期、先出）'].filter(Boolean).join('；'), made);
 }
 // 門市盤點：從入口網站匯入實盤（門市營運日誌或門市盤點試算表的快照）。批號照製作日自動帶（切換日以前做的用切換日）；
 // 可販售期：門市有填下架日期的照下架日期（＝可販售到），沒填照批號的日期（轉現貨日）當入貨日，保守
@@ -1740,6 +1741,7 @@ async function shopAudApiImport(sid) {
 function shopApiItems(sess, rows, made, errs) {
   const items = [];
   for (const r of rows) {
+    if (isExcluded(`${r.productCode} ${r.productName}`)) continue;
     const code = clean(r.productCode), p = apiProduct(code, r.productName, made), q = Number(r.countQty);
     const mfg = isDate(r.mfgDate) ? r.mfgDate : '', rm = isDate(r.removeDate) ? r.removeDate : '';
     if (!p) { errs.push(`${code}：App 沒有這個品號`); continue; }
@@ -1780,7 +1782,7 @@ async function shopAudPosImport(sid, picked) {
   for (let i = hi + 1; i < rows.length; i++) {
     const r = rows[i], code = clean(r[cCode] || '').toUpperCase(); if (!code) continue;
     if (cWh >= 0 && r[cWh]) whs.add(r[cWh]);
-    if (!pf.includes(codePrefix(code))) { other++; continue; }
+    if (!pf.includes(codePrefix(code)) || isExcluded(`${code} ${cName >= 0 ? r[cName] : ''}`)) { other++; continue; }
     const q = Number(String(r[cQty] || '').replace(/[,，\s]/g, '')); if (!Number.isFinite(q)) { errs.push(`第 ${i + 1} 列 ${code}：數量看不懂`); continue; }
     if (q <= 0) { if (q < 0) neg++; continue; }
     const p = apiProduct(code, cName >= 0 ? r[cName] : '', made); if (!p) { errs.push(`第 ${i + 1} 列：App 沒有 ${code}`); continue; }
