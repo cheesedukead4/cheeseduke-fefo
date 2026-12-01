@@ -286,20 +286,22 @@ function calculateLedger(asOf = '9999-12-31', st = data) {
       continue;
     }
     if (e.type === 'adjust') {
+      // 全現貨模式的日子：當天生產的有效期批次存成 semi，現貨增減一律當現貨處理（扣得到當天生產）
+      const fullDay = !!SW && e.date >= SW;
       const isStock = x.pool === 'stock', lotBase = { source: 'adjust', product: x.product, entryDate: e.date, used: 0, shipped: 0, converted: 0, adjusted: 0, seq: x.seq || 0, unit: getUnit(x.product, st) };
       if (x.dir === 'add' && !isStock) { addLot({ ...lotBase, id: x.id, pool: 'semi', batch: '—', manufactureDate: x.manufactureDate, expiryDate: x.expiryDate, quantity: Number(x.quantity), remaining: Number(x.quantity) }); continue; }
       if (x.dir === 'add') {
         // 現貨增加：同一天、同一個品號開頭（例如 CK-01 與 CK-01|YB-86 換盒）在包裝區減掉的半成品，照順序變成這裡的現貨（記下來源）；
         //           換盒跟轉現貨一樣，當天算第一天：製作日期與有效日期用這筆紀錄的（入口網站帶入的＝當天、當天＋保存天數）。批號用當天
         // 入口網站帶入的現貨增加（換盒、總表手動、隔夜差異）：有效日期＝製作日期＋現貨可放天數；手動登錄的照紀錄填的
-        const pool = packPool.get(baseCode(x.product) + '|' + e.date) || [], parts = [], xExp = String(x.id).startsWith('pt-') ? addDays(x.manufactureDate, stockDaysOf(st)) : x.expiryDate; let need = Number(x.quantity), k = 0;
+        const pool = packPool.get(baseCode(x.product) + '|' + e.date) || [], parts = [], xExp = String(x.id).startsWith('pt-') && !fullDay ? addDays(x.manufactureDate, stockDaysOf(st)) : x.expiryDate; let need = Number(x.quantity), k = 0;
         for (const p of pool) { if (need <= 1e-7) break; if (p.left <= 1e-7) continue; const q = clampQty(Math.min(need, p.left)); p.left = clampQty(p.left - q); need = clampQty(need - q); addLot({ ...lotBase, id: `${x.id}#${k++}`, pool: 'stock', batch: (x.batch && x.batch !== '—') ? x.batch : makeBatch(x.product, e.date) || '—', manufactureDate: x.manufactureDate, expiryDate: xExp, quantity: q, remaining: q, fromMfg: p.manufactureDate, fromExp: p.expiryDate }); parts.push({ manufactureDate: x.manufactureDate, expiryDate: xExp, quantity: q, from: p.product, fromMfg: p.manufactureDate }); }
         if (need > 1e-7) { addLot({ ...lotBase, id: `${x.id}#${k++}`, pool: 'stock', batch: (x.batch && x.batch !== '—') ? x.batch : makeBatch(x.product, e.date) || '—', manufactureDate: x.manufactureDate, expiryDate: xExp, quantity: need, remaining: need }); parts.push({ manufactureDate: x.manufactureDate, expiryDate: xExp, quantity: need }); }
         adjusts.set(x.id, { required: Number(x.quantity), done: Number(x.quantity), shortage: 0, parts });
         continue;
       }
       // 減少：指定那一批（製作日期／有效日期）就只扣那批，否則從效期最早的扣；已過期的也可以扣
-      const from = (byProduct.get(x.product) || []).filter(l => l.pool === (isStock ? 'stock' : 'semi') && l.remaining > 1e-7 && l.entryDate <= e.date && (!x.fromMfg || l.manufactureDate === x.fromMfg) && (!x.fromExp || l.expiryDate === x.fromExp) && (!x.fromBatch || l.batch === x.fromBatch)).sort((a, b) => noExpFirst(a, b) || tie(a, b));
+      const from = (byProduct.get(x.product) || []).filter(l => (fullDay && isStock ? true : l.pool === (isStock ? 'stock' : 'semi')) && l.remaining > 1e-7 && l.entryDate <= e.date && (!x.fromMfg || l.manufactureDate === x.fromMfg) && (!x.fromExp || l.expiryDate === x.fromExp) && (!x.fromBatch || l.batch === x.fromBatch)).sort((a, b) => noExpFirst(a, b) || tie(a, b));
       const required = Number(x.quantity), parts = []; let need = required;
       for (const lot of from) { if (need <= 1e-7) break; const q = clampQty(Math.min(need, lot.remaining)); lot.remaining = clampQty(lot.remaining - q); lot.used = clampQty(lot.used + q); lot.adjusted = clampQty((lot.adjusted || 0) + q); need = clampQty(need - q); parts.push({ manufactureDate: lot.manufactureDate, expiryDate: lot.expiryDate, quantity: q, batch: lot.batch }); }
       adjusts.set(x.id, { required, done: clampQty(required - need), shortage: clampQty(need), parts });
@@ -3109,8 +3111,9 @@ function applyPortalPending() {
           if (c.hasExtra) {
             adjOne('m', r.manSemi, 'semi', r.manSemi > 0 ? '總表手動・半成品增加' : '總表手動・半成品減少');
             adjOne('n', r.manStock, 'stock', r.manStock > 0 ? '總表手動・現貨增加' : '總表手動・現貨減少');
-            // 起算日當天的期初已經用 App 的期初庫存（與期初現貨），不再算隔夜差異
-            if (ds !== from && !c.noGap.has(ds)) {
+            // 起算日當天的期初已經用 App 的期初庫存（與期初現貨），不再算隔夜差異；
+            // 但期初是總公司盤點「當作期初」（前一天收班的數字）時，起算日的隔夜差異（總表收班到開帳之間的變動）還是要算
+            if ((ds !== from || data.opening.some(r => String(r.id).startsWith('aud-open-') && r.entryDate === from)) && !c.noGap.has(ds)) {
               adjOne('g', r.gapSemi, 'semi', r.gapSemi > 0 ? '隔夜差異・半成品增加' : '隔夜差異・半成品減少', 'open');
               adjOne('h', r.gapStock, 'stock', r.gapStock > 0 ? '隔夜差異・現貨增加' : '隔夜差異・現貨減少', 'open');
             }
