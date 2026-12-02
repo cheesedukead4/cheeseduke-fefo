@@ -750,6 +750,32 @@ function recvMatch(picks, recvs) {
   }
   return { need, surplus, used };
 }
+// 門市入貨的入庫狀態（2026-12-02 起，不另外存、每次照資料算）：入口網站帶進來的入貨（排單日）對調整明細表的入庫單
+// （sys-日期 的 recv；入庫日前 2 天到當天、照品號第一段，跟 recvMatch 一樣）。入庫單只有品號第一段，所以同一天同一個品號第一段（一般品和烙印）一起判斷：
+//   wait 待入庫：帶進來了、入庫單還沒對齊（批號推定、待確認）；ok 已入庫：入庫單對齊了（數量確認）；
+//   short 少收：排單日起 3 天的調整明細表都匯了、還沒收齊（已照入庫單扣回＝入庫少收紀錄）；over 多收：照入庫單補記的入貨（adj-in-）
+// 盤點歸零日（含）以前的、盤盈、期初不算。回傳 Map(入貨紀錄 id → { st, got, tot, day })
+const RECV_ST = { wait: ['待入庫', 'due'], ok: ['已入庫', 'ok'], short: ['少收', 'bad'], over: ['多收補記', 'other'] };
+let recvStMemo = { data: null, m: new Map() };
+function shopRecvStatus(sid) {
+  if (recvStMemo.data !== data) recvStMemo = { data, m: new Map() };
+  if (recvStMemo.m.has(sid)) return recvStMemo.m.get(sid);
+  const rs = shopReset(sid), cut = rs ? rs.cut : '', out = new Map(), groups = new Map(), picks = {}, recvs = {};
+  for (const r of data.shops) {
+    if (r.shop !== sid || r.type !== 'in' || r.aud || r.first || (cut && r.date <= cut)) continue;
+    if (String(r.id).startsWith('adj-in-')) { out.set(r.id, { st: 'over', pend: !!r.pend, day: r.date }); continue; }
+    const c = baseCode(r.product), k = r.date + '|' + c, m = picks[r.date] = picks[r.date] || {};
+    m[c] = clampQty((m[c] || 0) + r.quantity); groups.set(k, [...(groups.get(k) || []), r.id]);
+  }
+  for (const mk of FEStore.list('settings')) if (/^sys-\d{4}-\d{2}-\d{2}$/.test(mk.id) && mk.recv && mk.recv[sid] && !(cut && mk.date <= cut)) recvs[mk.date] = mk.recv[sid];
+  const M = recvMatch(picks, recvs);
+  for (const [k, ids] of groups) {
+    const [d, c] = k.split('|'), tot = picks[d][c], need = clampQty(Math.max(0, (M.need[d] || {})[c] || 0)), got = clampQty(tot - need);
+    const st = need <= 1e-7 ? 'ok' : [d, addDays(d, 1), addDays(d, 2)].every(x => sysMark(x)) ? 'short' : 'wait';
+    for (const id of ids) out.set(id, { st, got, tot, day: d });
+  }
+  recvStMemo.m.set(sid, out); return out;
+}
 // 開始用系統報表的那天：第一次匯入的交易明細（開單日）或調整明細的日期；還沒匯過＝''
 const sysRepStart = () => [...data.txbs.map(t => t.tx), ...FEStore.list('settings').filter(r => /^sys-\d{4}-\d{2}-\d{2}$/.test(r.id)).map(r => r.date)].sort()[0] || '';
 const shopBaseTot = (sid, d) => { const m = {}; for (const r of data.shops) if (r.shop === sid && r.type === 'in' && String(r.id).startsWith('pt-in-') && r.date === d) { const c = baseCode(r.product); m[c] = clampQty((m[c] || 0) + r.quantity); } return m; };
@@ -813,6 +839,9 @@ function renderDailyCheck(today, ledger) {
         if (miss > 1e-7) g2.push(link('shop-' + s.id, d, flag(B(`${s.name}少收 ${fmt(miss)}`, 'due', `${md(d)} 揀貨總表寄了、排單後 2 天內的入庫單沒收到：${Object.entries(R.need[d]).filter(([, q]) => q > 1e-7).map(([c, q]) => `${c}×${fmt(q)}`).join('、')}。重新匯入調整明細表會照入庫單扣回`), true)));
         else if (cut > 1e-7) g2.push(link('shop-' + s.id, d, B(`${s.name}入庫少收 ${fmt(cut)}（已扣）`, 'other', '揀貨總表寄了、入庫單沒收到，已照入庫單從門市入貨扣回')));
       }
+      // 待入庫：這天排單寄門市的貨，入庫單還沒對齊（等隔 1～2 天的調整明細表；批號推定、待確認）
+      { const RSs = shopRecvStatus(s.id), waitQ = clampQty(sumQ(recs.filter(r => r.type === 'in' && (RSs.get(r.id) || {}).st === 'wait'), r => r.quantity));
+        if (waitQ > 1e-7) g2.push(link('shop-' + s.id, d, B(`${s.name}待入庫 ${fmt(waitQ)}`, 'other', `${md(d)} 排單寄${s.name}的貨，入庫單還沒對齊（等 ${md(addDays(d, 1))}、${md(addDays(d, 2))} 的調整明細表）；批號是推定、待確認，數量先算進門市庫存`))); }
       // 門市銷售
       const short = clampQty(sumQ(recs.filter(r => r.type !== 'in'), r => (out.get(r.id) || {}).short || 0));
       const pend = recs.filter(r => r.type === 'in' && !r.batch && !r.aud).filter(r => { const p = plan.get(r.id) || []; return sumQ(p.filter(x => x.confirmed), x => x.qty) < r.quantity - 1e-7; }).length;
@@ -821,7 +850,7 @@ function renderDailyCheck(today, ledger) {
       if (pend) g3.push(link('shop-' + s.id, d, B(`${s.name}批號待確認 ${pend}`, 'other', '寄門市的有好幾個批號、還沒確認（不影響數量和可販售日）')));
     }
     const cG1 = g1.length ? `<div class="exp-chips">${g1.join(' ')}</div>` : B('—', 'other', '這天沒有寄這三家門市（或還沒從揀貨總表帶入）');
-    const cG2 = !mk ? B('—', 'other', '這天的調整明細表還沒匯') : g2.length ? `<div class="exp-chips">${g2.join(' ')}</div>` : B('一致', 'ok', '入庫單跟商品總計對得上（以入庫單為準）');
+    const cG2 = g2.length ? `<div class="exp-chips">${g2.join(' ')}</div>` : !mk ? B('—', 'other', '這天的調整明細表還沒匯') : B('一致', 'ok', '入庫單跟門市出庫量對得上（以入庫單為準）');
     const cG3 = `<div class="exp-chips"><span class="chk-sum">銷售 ${nSale}/${SHOPS.length}</span>${g3.length ? ' ' + g3.join(' ') : ''}</div>`;
     return `<tr>${td(`<strong>${esc(md(d))}</strong> <span class="who">${esc(WEEK[new Date(d + 'T00:00:00').getDay()])}</span>`)}${td(c1)}${td(c2)}${td(c3)}<td class="exp-cell">${c4}</td>${td(c5)}<td class="exp-cell">${cG1}</td><td class="exp-cell">${cG2}</td><td class="exp-cell">${cG3}</td></tr>`;
   });
@@ -2159,6 +2188,7 @@ function shopSectionHtml(s) {
     </div>
     <div class="shop-pane" data-pane="stock">
     <div class="notice">門市的銷售、領取、入庫照總公司<strong>統一上傳</strong>的交易明細表、調整明細表記帳（總公司的出貨批號也一起更新）。<button type="button" class="btn small need-ship" data-action="sys-import">匯入系統報表</button></div>
+    <div class="notice" id="shopRecvInfo-${id}" hidden></div>
     <div class="notice"><span id="shopRule-${id}"></span> <button type="button" class="btn small need-setting" data-action="shop-rule">修改可販售期</button></div>
     <div id="shopKpi-${id}" class="grid-kpi"></div>
     <div class="panel"><div class="panel-head"><div><h2>${n}快到期（依第幾天）</h2><p id="shopDaysInfo-${id}"></p></div></div><div id="shopDays-${id}" class="panel-body"></div></div>
@@ -2201,13 +2231,19 @@ function renderShops(today) {
     try { renderShopAudit(id); } catch (e) { console.error('門市盤點', e); }
     $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>入貨那天算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。入貨日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
     // 庫存：每個品號一列，每個「批號＋到期日」一個標籤（只算今天以前入貨的）
-    const byP = new Map();
+    const byP = new Map(), RS = shopRecvStatus(id);
     for (const l of L.lots) {
       if (!(l.left > 0) || l.date > today) continue;
       if (!byP.has(l.product)) byP.set(l.product, { product: l.product, total: 0, exps: new Map() });
-      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, total: 0, dates: new Set() };
+      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, total: 0, dates: new Set(), recv: {} };
       e.total = clampQty(e.total + l.left); e.dates.add(l.date); p.exps.set(k, e); p.total = clampQty(p.total + l.left);
+      const rst = RS.get(l.recId); if (rst) e.recv[rst.st] = clampQty((e.recv[rst.st] || 0) + l.left); // 這批貨的入庫狀態（剩下的數量）
     }
+    // 入庫狀態摘要（最近 5 天的排單）：每天 待入庫／已入庫／少收／多收補記 幾個（整筆入貨的數量）
+    { const byDay = new Map(); for (const r of data.shops) { const x = r.shop === id && r.type === 'in' && RS.get(r.id); if (!x || x.day < addDays(today, -4)) continue; const m = byDay.get(x.day) || {}; m[x.st] = clampQty((m[x.st] || 0) + r.quantity); byDay.set(x.day, m); }
+      const el = $('shopRecvInfo-' + id), days = [...byDay.keys()].sort().reverse();
+      el.hidden = !days.length;
+      el.innerHTML = days.length ? `<strong>入庫狀態</strong>（入口網站帶進來的入貨 vs 調整明細表的入庫單）：${days.map(d => `${esc(md(d))} 排單 ${Object.keys(RECV_ST).filter(s => byDay.get(d)[s]).map(s => `${badge(`${RECV_ST[s][0]} ${fmt(byDay.get(d)[s])}`, RECV_ST[s][1])}`).join(' ')}`).join('；')}。待入庫的批號是推定、待確認，數量先算進門市庫存（門市才賣得出去），等匯入那幾天的調整明細表再照入庫單對。` : ''; }
     const list = [...byP.values()].map(p => ({ ...p, exps: [...p.exps.values()].sort((a, b) => cmp(a.expiry, b.expiry) || cmp(a.batch, b.batch)) }));
     const cnt = m => list.filter(p => p.exps.some(e => inRange(e, m, p.product))).length, nSoon = cnt('soon'), nExp = cnt('expired');
     shopAlertN[id] = { soon: nSoon, exp: nExp };
@@ -2220,7 +2256,8 @@ function renderShops(today) {
     const modeName = mode === 'soon' ? '快到期' : '已過期';
     const shown = list.map(p => ({ ...p, show: mode === 'all' ? p.exps : p.exps.filter(e => inRange(e, mode, p.product)), text: p.exps.map(e => `${e.batch} ${e.expiry}`).join(' ') })).filter(p => p.show.length);
     const rows = searchable(shown, $('shopFilter-' + id).value, ['product', 'text']).sort((a, b) => productOrder(a.product, b.product));
-    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e); return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? '（推定：照總公司出貨扣批，門市人員可在明細更正）' : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
+    const recvTxt = e => Object.keys(RECV_ST).filter(s => e.recv && e.recv[s]).map(s => `${RECV_ST[s][0]} ${fmt(e.recv[s])}`).join('、');
+    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? '（推定：照總公司出貨扣批）' : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
     $('shopCount-' + id).textContent = mode === 'all' ? `目前有庫存的產品 ${list.length} 項，共 ${fmt(sumQ(list, p => p.total))} 個；每個批號一個標籤，寫可販售到哪天、第幾天、剩幾天` : `${modeName}：${shown.length} 項產品，共 ${fmt(sumQ(shown, p => sumQ(p.show, e => e.total)))} 個`;
     $('shopStock-' + id).innerHTML = table(['產品', mode === 'all' ? '各批號（可販售到、第幾天、剩幾天、數量；由早到晚）' : `${modeName}的批號`, '剩餘庫存#', '最早到期'], rows.map(p => {
       const u = esc(getUnit(p.product)), st = sellStatus(p.product, p.exps[0].expiry, today);
