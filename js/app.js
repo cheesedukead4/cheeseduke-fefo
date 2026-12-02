@@ -626,6 +626,8 @@ function renderAllocations(ledger) {
   $('allocationTable').innerHTML = table(['產品', `${md(day)} 扣的批號／製作日期（先到期先扣）`, '出貨需求#', '扣貨#', '缺口#', '明細'], rows.map(g => `<tr>${td(`<strong>${esc(g.product)}</strong>`)}<td class="exp-cell"><div class="exp-chips">${[...g.parts.values()].map(chip).join('')}${g.short ? `<span class="pill bad exp-chip">缺 ${esc(fmt(g.short))}</span>` : ''}</div></td><td class="num">${fmt(reqOf.get(g.product) || 0)}</td><td class="num">${fmt(qOf(g))} ${esc(getUnit(g.product))}</td><td class="num">${g.short ? badge(fmt(g.short), 'bad') : '—'}</td>${detailBtn('allocation', g.product)}</tr>`), `${day} 沒有出貨扣批紀錄`);
 }
 // 交易明細核對（總公司）：這一天（排單日）總表的實際揀貨 vs 交易明細的數量與批號
+// 交易明細照開單日扣（不對排單表）的第一天：揀貨總表 11/30 起沒有排單（2026-12-02 改）
+const TX_OPEN_FROM = '2026-11-30';
 const allocBatch = (a, day) => a.expiryDate === NO_EXPIRY ? '期初現貨' : (a.batch && a.batch !== '—' ? a.batch : makeBatch(a.product, day) || '—');
 const txBatchLab = b => b === '—' ? '沒寫批號' : batchMd(b) ? `${b.slice(4, 6)}（${batchMd(b)}）` : b;
 // 交易明細核對的資料（每個品號第一段一列）：總表需求 req、交易明細 det（客人）、寄門市 shop（門市入貨，排單日＝這天）、App 扣的批號 app、批號對不上 miss
@@ -645,8 +647,9 @@ function txReconData(ledger, day) {
   }
   for (const r of data.shops) if (r.type === 'in' && String(r.id).startsWith('pt-in-') && shopFrom(r) === day) { const x = g(baseCode(r.product)); x.shop = clampQty(x.shop + r.quantity); }
   const rows = [...by.values()].map(x => { const detQ = sumQ(Object.values(x.det), v => v); return { ...x, detQ, gap: clampQty(x.req - detQ - (hasAdj ? x.adj : x.shop)) }; }).sort((a, b) => productOrder(a.code, b.code));
-  const txDays = new Set(data.txbs.map(t => t.tx)), due = [day, addDays(day, 1)].filter(t => !txDays.has(t));
-  return { recs, unm, rows, full: !due.length, due, hasAdj };
+  // 照開單日扣的日子（TX_OPEN_FROM 起）只要那天開單的明細；以前照排單日的要那天和隔天開單的都匯入
+  const byTx = day >= TX_OPEN_FROM, txDays = new Set(data.txbs.map(t => t.tx)), due = (byTx ? [day] : [day, addDays(day, 1)]).filter(t => !txDays.has(t));
+  return { recs, unm, rows, full: !due.length, due, hasAdj, byTx };
 }
 function renderTxRecon(ledger, day) {
   const box = $('txRecon'), info = $('txInfo'); if (!box) return;
@@ -666,12 +669,12 @@ function renderTxRecon(ledger, day) {
     return `<tr class="${issue(x) ? 'row-on' : ''}">${td(`<strong class="mono">${esc(x.code)}</strong>`)}<td class="num">${fmt(x.req)}</td><td class="num">${fmt(x.detQ)}</td><td class="num">${fmt(x.shop)}</td><td class="num">${x.adj ? fmt(x.adj) : '—'}</td><td class="num">${x.gap ? fmt(x.gap) : '—'}</td><td class="exp-cell"><div class="exp-chips">${chips(x.det, 'other') || '—'}</div></td><td class="exp-cell"><div class="exp-chips">${chips(x.app, 'future') || '—'}</div></td>${td(st)}</tr>`;
   });
   const tot = f => clampQty(R.rows.reduce((t, x) => t + f(x), 0)), bad = R.rows.filter(issue).length;
-  info.textContent = `跟上面同一天（${day}）：總表 ${fmt(tot(x => x.req))} 個＝交易明細 ${fmt(tot(x => x.detQ))} 個（${[...src.entries()].sort().map(([t, q]) => `${md(t)} 開單 ${fmt(q)}`).join('、')}）${R.hasAdj ? `＋調整單（總公司出庫、領取，含寄門市的調撥）${fmt(tot(x => x.adj))} 個（揀貨總表寄門市 ${fmt(tot(x => x.shop))} 個）` : `＋寄門市 ${fmt(tot(x => x.shop))} 個（這天的調整明細表還沒匯，先用揀貨總表的寄門市）`}${tot(x => x.gap) ? `，差 ${fmt(tot(x => x.gap))} 個` : ''}；${R.full ? '明細已到齊' : `還缺 ${R.due.map(md).join('、')} 開單的明細（很多訂單揀貨隔天才開單），差的數字先參考就好`}${bad ? `；${bad} 項要看` : '；沒有要處理的'}`;
+  info.textContent = `跟上面同一天（${day}）：總表 ${fmt(tot(x => x.req))} 個＝交易明細 ${fmt(tot(x => x.detQ))} 個（${[...src.entries()].sort().map(([t, q]) => `${md(t)} 開單 ${fmt(q)}`).join('、')}）${R.hasAdj ? `＋調整單（總公司出庫、領取，含寄門市的調撥）${fmt(tot(x => x.adj))} 個（揀貨總表寄門市 ${fmt(tot(x => x.shop))} 個）` : `＋寄門市 ${fmt(tot(x => x.shop))} 個（這天的調整明細表還沒匯，先用揀貨總表的寄門市）`}${tot(x => x.gap) ? `，差 ${fmt(tot(x => x.gap))} 個` : ''}；${R.full ? '明細已到齊' : `還缺 ${R.due.map(md).join('、')} 開單的明細${R.byTx ? '' : '（很多訂單揀貨隔天才開單）'}，差的數字先參考就好`}${R.byTx ? '。交易明細照開單日扣（不對排單表），隔天才開單的訂單算在隔天，所以「差」和「批號對不上」只是參考' : ''}${bad ? `；${bad} 項要看` : '；沒有要處理的'}`;
   box.innerHTML = table(['品號', '總表需求#', '明細#', '寄門市#', '調整單#', '差#', '明細的批號', 'App 扣的批號（明細優先，剩下的先到期先出）', '核對'], rows, '') + (unm.length ? txUnmatchedHtml(unm) : '');
 }
 function txUnmatchedHtml(unm) {
   const q = sumQ(unm, r => sumQ(Object.values(r.batches), v => v)), ords = [...new Set(unm.flatMap(r => r.orders || []))];
-  return `<p class="modal-note" style="margin:10px 14px"><button type="button" class="btn small need-ship" data-action="tx-rematch" style="float:right;margin-left:8px">重新對排單日</button>這天開單、但訂單不在揀貨總表排單（開單日前 ${TX_BEFORE} 天到後 ${TX_AFTER} 天）的明細 ${fmt(q)} 個，先不拿來扣（之後匯入系統報表時會自動再對一次，也可以按右邊的按鈕）：${esc(unm.map(r => `${r.code} ×${fmt(sumQ(Object.values(r.batches), v => v))}`).join('、'))}${ords.length ? `（訂單 ${esc(ords.slice(0, 6).join('、'))}${ords.length > 6 ? '…' : ''}）` : ''}</p>`;
+  return `<p class="modal-note" style="margin:10px 14px"><button type="button" class="btn small need-ship" data-action="tx-rematch" style="float:right;margin-left:8px">改成照開單日扣</button>這天開單、舊版匯入時對不到排單表的明細 ${fmt(q)} 個，還沒拿來扣（下次匯入系統報表時會自動改成照開單日扣，也可以按右邊的按鈕）：${esc(unm.map(r => `${r.code} ×${fmt(sumQ(Object.values(r.batches), v => v))}`).join('、'))}${ords.length ? `（訂單 ${esc(ords.slice(0, 6).join('、'))}${ords.length > 6 ? '…' : ''}）` : ''}</p>`;
 }
 const WEEK = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 /* ---------- 每日檢查（營運總覽最上面，2026-11-20 起） ----------
@@ -719,13 +722,14 @@ function renderDailyCheck(today, ledger) {
     const early = d < repStart, mk = sysMark(d);
     const c2 = link('allocations', d, txDays.has(d) ? B('已匯入', 'ok') : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 開單的交易明細表還沒匯入（按「匯入系統報表」）`), true));
     const c3 = mk ? B('已匯入', 'ok') : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 的調整明細表還沒匯入（按「匯入系統報表」）`), true);
-    // 總公司核對（排單日＝這天）
-    const R = txReconData(ledger, d); let c4 = B('—', 'other', '這天排單的貨還沒有交易明細');
+    // 總公司核對（這天：TX_OPEN_FROM 起是開單日，以前是排單日）
+    // 照開單日扣的日子：隔天才開單的訂單算在隔天，「差」和「批號對不上」常常是日子錯開，只當參考、不算要處理
+    const R = txReconData(ledger, d); let c4 = B('—', 'other', '這天還沒有交易明細');
     if (R.recs.length) {
       const missQ = clampQty(sumQ(R.rows, x => x.miss)), gapQ = clampQty(sumQ(R.rows, x => Math.abs(x.gap))), parts = [];
-      if (missQ) parts.push(flag(B(`批號對不上 ${fmt(missQ)}`, 'bad', '交易明細上的批號，App 庫存裡沒有或不夠（數量已照先到期先出改扣別批，庫存跟總表一致）：先補匯前一天的明細，還在就查總表的轉現貨、換盒'), true));
+      if (missQ) parts.push(R.byTx ? B(`批號對不上 ${fmt(missQ)}`, 'other', '交易明細上的批號，這天 App 庫存裡沒有或不夠（照開單日扣，前一天出貨時可能已經扣完）；數量照總表、庫存跟總表一致，只是改扣別批') : flag(B(`批號對不上 ${fmt(missQ)}`, 'bad', '交易明細上的批號，App 庫存裡沒有或不夠（數量已照先到期先出改扣別批，庫存跟總表一致）：先補匯前一天的明細，還在就查總表的轉現貨、換盒'), true));
       if (!R.full) for (const t of R.due) parts.push(t >= today ? B(`等 ${md(t)} 明細`, 'other', `${md(t)} 開單的明細明天才有；很多訂單揀貨隔天才開單`) : flag(B(`缺 ${md(t)} 明細`, 'due', `${md(t)} 開單的交易明細沒匯入，這天的核對不完整`), true));
-      else if (gapQ) parts.push(flag(B(`差 ${fmt(gapQ)}`, 'due', '總表的出貨 ≠ 交易明細＋調整單（總公司出庫、領取；沒匯調整明細時用寄門市），到「出貨扣批明細」看是哪個品號'), true));
+      else if (gapQ) parts.push(R.byTx ? B(`差 ${fmt(gapQ)}`, 'other', '總表的出貨 ≠ 交易明細＋調整單：交易明細照開單日算，隔天才開單的訂單算在隔天，只是參考') : flag(B(`差 ${fmt(gapQ)}`, 'due', '總表的出貨 ≠ 交易明細＋調整單（總公司出庫、領取；沒匯調整明細時用寄門市），到「出貨扣批明細」看是哪個品號'), true));
       if (!parts.length) parts.push(B('一致', 'ok'));
       c4 = link('allocations', d, parts.join(' '));
     }
@@ -769,7 +773,7 @@ function renderDailyCheck(today, ledger) {
     return `<tr>${td(`<strong>${esc(md(d))}</strong> <span class="who">${esc(WEEK[new Date(d + 'T00:00:00').getDay()])}</span>`)}${td(c1)}${td(c2)}${td(c3)}<td class="exp-cell">${c4}</td>${td(c5)}<td class="exp-cell">${cG1}</td><td class="exp-cell">${cG2}</td><td class="exp-cell">${cG3}</td></tr>`;
   });
   $('dcInfo').textContent = days.length ? `最近 ${days.length} 天（昨天往前）。每天早上：入口網站按書籤同步 → 「匯入系統報表」選前一天的交易明細表和調整明細表 → 看這張表${todo ? `；有 ${todo} 格要處理（滑鼠移到格子上看原因，按一下跳到那一頁）` : '；目前沒有要處理的'}` : '還沒有資料';
-  box.innerHTML = table(['日期', '入口網站同步', '交易明細（開單日）', '調整明細', '總公司核對（排單日）', '生產 vs 總表', '門市①商品總計', '門市②入庫單', '門市銷售'], rows, '還沒有資料');
+  box.innerHTML = table(['日期', '入口網站同步', '交易明細（開單日）', '調整明細', '總公司核對', '生產 vs 總表', '門市①商品總計', '門市②入庫單', '門市銷售'], rows, '還沒有資料');
   const sd = SHOPS.map(s => { const n = shopAlertN[s.id] || {}; return n.soon || n.exp ? link('shop-' + s.id, '', `${esc(s.name)}${n.soon ? ` ${B(`快到期 ${n.soon} 項`, 'due')}` : ''}${n.exp ? ` ${B(`已過期 ${n.exp} 項`, 'bad')}` : ''}`) : ''; }).filter(Boolean);
   const hq = [dashDue.stock ? B(`現貨到期 ${dashDue.stock} 批`, 'due') : '', dashDue.semi ? B(`半成品到期 ${dashDue.semi} 批`, 'due') : '', dashDue.expired ? B(`已過期 ${dashDue.expired} 批`, 'bad') : ''].filter(Boolean);
   $('dcDue').innerHTML = `<strong>今天的到期提醒</strong>：總公司 ${hq.length ? link('batches', '', hq.join(' ')) : '沒有'}；門市 ${sd.length ? sd.join('、') : '沒有'}`;
@@ -819,17 +823,14 @@ async function pickOrdersOn(dates) {
   const where = new Map(); for (const [d, v] of Object.entries(days)) if (v && v.found) for (const o of v.orders || []) { if (!where.has(o)) where.set(o, []); where.get(o).push(d); }
   return { days, where };
 }
-// 交易明細（總公司）→ 用訂單單號到揀貨總表找排單日，分組（還沒存）；讀不到揀貨總表時丟出錯誤
-// 對不到排單表的列：每張訂單、每個品號各存一筆（unmatched），之後揀貨總表出現那張訂單時可以自動重對（txRematchPlan）
+// 交易明細（總公司）→ 分組（還沒存）。2026-12-02 起不對排單表：揀貨總表 11/30 起沒有排單，使用者決定「總公司不需要扣排單表，
+// 只要把交易明細表的批號扣掉，剩下的再分配給門市」，所以每一列照開單日扣（排單日＝開單日），不會再有對不到排單表的列。
+// 以前的做法（用訂單單號到揀貨總表找排單日：pickOrdersOn、txPickDay）留著沒用。
 async function txBuild(r) {
-  const txs = [...new Set(r.rows.map(x => x.tx))].sort(), want = txPickWindow(txs);
-  let days = {}, where = new Map();
-  if (r.hasOrder && r.rows.some(x => x.order)) ({ days, where } = await pickOrdersOn(want));
-  const near = new Set(txs.flatMap(t => [-1, 0, 1].map(k => addDays(t, k)))); // 只提醒開單日前後一天沒有排單表（其他日子本來就可能沒有）
-  const missing = Object.keys(days).length ? want.filter(d => near.has(d) && d <= TODAY() && !(days[d] && days[d].found)) : [];
+  const txs = [...new Set(r.rows.map(x => x.tx))].sort(), missing = [];
   const groups = new Map(); let unmQ = 0;
   for (const x of r.rows) {
-    const d = x.order ? txPickDay(x, where.get(x.order) || []) : x.tx, un = !d, key = un ? `${x.tx}|x|${x.code}|${x.order}` : `${x.tx}|${d}|${x.code}`;
+    const d = x.tx, un = false, key = `${x.tx}|${d}|${x.code}`;
     const g = groups.get(key) || { tx: x.tx, date: un ? x.tx : d, code: x.code, batches: {}, n: 0, unmatched: un, orders: new Set() };
     g.batches[x.batch || '—'] = clampQty((g.batches[x.batch || '—'] || 0) + x.q); g.n++; if (un) { g.orders.add(x.order); unmQ += x.q; }
     groups.set(key, g);
@@ -850,10 +851,10 @@ function txPreviewHtml(P, RM) {
   const reqOn = d => sumQ(data.movements.filter(m => m.type === 'shipment' && m.date === d), m => m.quantity);
   const rowsHtml = [...P.byDay.entries()].sort().map(([d, v]) => `<tr>${tdm(d)}<td class="num">${fmt(v.q)}</td><td class="num">${v.codes.size}</td><td class="num">${fmt(reqOn(d))}</td></tr>`);
   const gaps = txGaps(P.txs);
-  return `<p class="modal-note">${P.txs.map(md).join('、')} 開單、總公司 ${fmt(P.total)} 個（${P.n} 列），照訂單單號分到排單日如下。${P.old ? `會取代上次匯入的 ${P.old} 筆。` : ''}${P.missing.length ? ` 揀貨總表沒有 ${P.missing.map(md).join('、')} 的排單表。` : ''}出貨數量照總表，明細只決定扣哪個批號；扣掉明細（客人）的批號後，剩下的就是分給門市的批號。</p>
-    <div class="table-scroll">${table(['排單日（揀貨）', '明細#', '品號數#', '那天總表需求#'], rowsHtml, '沒有對到排單日的列')}</div>
+  return `<p class="modal-note">${P.txs.map(md).join('、')} 開單、總公司 ${fmt(P.total)} 個（${P.n} 列），<strong>照開單日扣批號</strong>（不對排單表）。${P.old ? `會取代上次匯入的 ${P.old} 筆。` : ''}出貨數量照總表，明細只決定扣哪個批號；扣掉明細（客人）的批號後，剩下的就是分給門市的批號。</p>
+    <div class="table-scroll">${table(['開單日', '明細#', '品號數#', '那天總表需求#'], rowsHtml, '沒有總公司的明細')}</div>
     ${P.unmQ ? `<p class="modal-note">對不到排單表的 ${fmt(P.unmQ)} 個（開單日前 ${TX_BEFORE} 天到後 ${TX_AFTER} 天的排單表都沒有這張訂單）先不拿來扣，會列在核對表；之後揀貨總表出現這張訂單時，下次匯入會自動重對：${esc([...new Set(P.all.filter(g => g.unmatched).flatMap(g => [...g.orders]))].slice(0, 8).join('、'))}</p>` : ''}
-    ${RM && RM.n ? `<p class="modal-note"><strong>之前對不到的 ${fmt(RM.q)} 個這次對到了</strong>：${esc(RM.list.slice(0, 6).join('、'))}${RM.list.length > 6 ? '…' : ''}，會一起改成那天的批號。</p>` : ''}
+    ${RM && RM.n ? `<p class="modal-note"><strong>之前對不到排單表的 ${fmt(RM.q)} 個</strong>：${esc(RM.list.slice(0, 6).join('、'))}${RM.list.length > 6 ? '…' : ''}，會一起改成照開單日扣。</p>` : ''}
     ${gaps.length ? `<div class="notice warning">${esc(txGapNote(gaps))}。</div>` : ''}`;
 }
 const txUnId = g => `txb-${g.tx}-x-${g.code}-${[...g.orders][0] || ''}`;
@@ -864,22 +865,18 @@ function txSave(P) {
   FEStore.saveMany('txb', recs);
   const lastTx = P.txs[P.txs.length - 1], latest = [...P.byDay.keys()].sort().pop(); if (P.byDay.has(lastTx)) allocDate = lastTx; else if (latest) allocDate = latest;
 }
-// 之前對不到排單表的交易明細：到揀貨總表再找一次（開單日前 3 天到後 14 天、最晚到明天），找到就搬到那天（跟那天同品號的明細合在一起）
-// 舊資料一筆裡可能有好幾張訂單：每張訂單的排單日都一樣才搬。skipTx＝這次要重新匯入的開單日（會整批取代，不用重對）
+// 之前對不到排單表的交易明細（舊版匯入的）：2026-12-02 起不對排單表，直接改成照開單日扣（跟那天同品號的明細合在一起）。
+// skipTx＝這次要重新匯入的開單日（會整批取代，不用改）
 async function txRematchPlan(skipTx = []) {
-  const un = data.txbs.filter(t => t.unmatched && (t.orders || []).length && !skipTx.includes(t.tx));
+  const un = data.txbs.filter(t => t.unmatched && !skipTx.includes(t.tx));
   const res = { n: 0, q: 0, list: [], saves: [], removes: [] };
   if (!un.length) return res;
-  const { where } = await pickOrdersOn(txPickWindow([...new Set(un.map(t => t.tx))]));
   const saves = new Map();
   for (const t of un) {
-    const last = Object.keys(t.batches).filter(b => b !== '—').sort((a, b) => cmp(batchDate(b) || '', batchDate(a) || ''))[0] || '';
-    const ds = t.orders.map(o => txPickDay({ tx: t.tx, batch: last }, where.get(o) || []));
-    if (ds.some(d => !d) || new Set(ds).size !== 1) continue;
-    const d = ds[0], id = `txb-${t.tx}-${d}-${t.code}`, base = saves.get(id) || data.txbs.find(x => x.id === id && !x.unmatched) || { id, tx: t.tx, date: d, code: t.code, batches: {}, n: 0, by: myName(), at: nowIso() };
+    const d = t.tx, id = `txb-${t.tx}-${d}-${t.code}`, base = saves.get(id) || data.txbs.find(x => x.id === id && !x.unmatched) || { id, tx: t.tx, date: d, code: t.code, batches: {}, n: 0, by: myName(), at: nowIso() };
     const m = { ...base, batches: { ...base.batches } }; for (const [b, q] of Object.entries(t.batches)) m.batches[b] = clampQty((m.batches[b] || 0) + q); m.n = (m.n || 0) + (t.n || 0);
     saves.set(id, m); res.removes.push(t.id); res.n++;
-    const q = sumQ(Object.values(t.batches), v => v); res.q = clampQty(res.q + q); res.list.push(`${t.orders.join('／')} ${t.code}×${fmt(q)} → ${md(d)} 排單`);
+    const q = sumQ(Object.values(t.batches), v => v); res.q = clampQty(res.q + q); res.list.push(`${(t.orders || []).join('／') || '沒有訂單單號'} ${t.code}×${fmt(q)} → ${md(d)} 開單日`);
   }
   res.saves = [...saves.values()];
   return res;
@@ -887,10 +884,9 @@ async function txRematchPlan(skipTx = []) {
 function txRematchApply(RM) { if (!RM || !RM.n) return; FEStore.removeMany('txb', RM.removes); FEStore.saveMany('txb', RM.saves); }
 async function txRematchNow() {
   if (!can('ship')) return;
-  toast('正在到揀貨總表重新對排單日…', false, 20000);
   let RM; try { RM = await txRematchPlan(); } catch (e) { toast(e.message, true, 10000); return; }
-  if (!RM.n) { toast(`還是對不到：揀貨總表開單日前 ${TX_BEFORE} 天到後 ${TX_AFTER} 天的排單表都還沒有這些訂單`, false, 7000); return; }
-  act(() => { txRematchApply(RM); toast(`之前對不到的 ${fmt(RM.q)} 個對到了：${RM.list.slice(0, 4).join('、')}${RM.list.length > 4 ? '…' : ''}。出貨扣批已重算`, false, 9000); });
+  if (!RM.n) { toast('沒有還沒扣的交易明細', false, 5000); return; }
+  act(() => { txRematchApply(RM); toast(`之前對不到排單表的 ${fmt(RM.q)} 個改成照開單日扣：${RM.list.slice(0, 4).join('、')}${RM.list.length > 4 ? '…' : ''}。出貨扣批已重算`, false, 9000); });
 }
 
 /* ---------- 系統報表匯入（交易明細表＋調整明細表，2026-11-20 起） ----------
@@ -983,7 +979,7 @@ async function openSysImport() {
 }
 async function sysImportStep2(files) {
   const txFiles = files.filter(f => f.kind === 'tx'), adjRows = files.filter(f => f.kind === 'adj').flatMap(f => f.adj.rows);
-  toast('整理中…（到揀貨總表對排單日）', false, 20000);
+  toast('整理中…', false, 20000);
   // 調整明細表：分類
   const takeRaw = [], recv = new Map(), prod = new Map(), other = new Map(), hqOut = new Map();
   for (const x of adjRows) {
