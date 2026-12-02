@@ -76,7 +76,7 @@
     <div id="shortageAlert" class="notice warning" hidden></div>
     <div class="panel-split">
       <div class="panel"><div class="panel-head"><div><h2>最近 7 天生產 / 出貨趨勢</h2><p>依入庫日與出貨日統計，出貨以實際分配量計算</p></div></div><div class="panel-body"><div id="trendChart" class="chart"></div><div class="chart-legend"><span><b class="lg-a"></b>生產量</span><span><b class="lg-b"></b>實際出貨量</span><span class="scale" id="chartScale"></span></div></div></div>
-      <div class="panel"><div class="panel-head"><div><h2>快速開始</h2><p>依序輸入，每張表單自動連動</p></div></div><div class="panel-body"><ol class="step-list"><li>於「期初庫存建檔」填入原始庫存、批號、製作日期與效期。</li><li>每天在入口網站按「庫存效期」書籤，生產與出貨數字自動帶入。</li><li>出貨依流程自動扣現貨、半成品（最早效期先出）與當天生產。</li><li>至「出貨扣批明細」查看實際扣除的製作日期與批號。</li></ol><hr class="separator"><div class="segment"><a class="btn ghost small need-produce" href="#opening" data-view="opening">建立期初庫存</a><a class="btn ghost small need-portal" href="#portal" data-view="portal">入口網站同步</a></div></div></div>
+      <div class="panel"><div class="panel-head"><div><h2>快速開始</h2><p>依序輸入，每張表單自動連動</p></div></div><div class="panel-body"><ol class="step-list"><li>於「期初庫存建檔」填入原始庫存、批號、製作日期與效期。</li><li>生產與出貨數字每 30 分鐘自動從入口網站 API 帶入，不用按書籤。</li><li>出貨依流程自動扣現貨、半成品（最早效期先出）與當天生產。</li><li>至「出貨扣批明細」查看實際扣除的製作日期與批號。</li></ol><hr class="separator"><div class="segment"><a class="btn ghost small need-produce" href="#opening" data-view="opening">建立期初庫存</a><a class="btn ghost small need-portal" href="#portal" data-view="portal">入口網站同步</a></div></div></div>
     </div>
     <div class="panel"><div class="panel-head"><div><h2>庫存效期預警</h2><p>現貨到期（剩 3 天內，可在「資料與設定」改）、半成品到期（剩 15 天內警示）與已過期的庫存，每個品號一列、依品號排列；已過期庫存不再參與出貨</p></div><a class="btn small" href="#batches" data-view="batches">查看全部批次</a></div><div id="dashExpiry" class="table-scroll"></div></div>
     <div class="panel"><div class="panel-head"><div><h2>近期出貨</h2><p>顯示實際出貨、扣批結果與出貨缺口</p></div></div><div id="dashShipments" class="table-scroll"></div></div>
@@ -99,14 +99,14 @@
   </section>
 
   <section id="production" class="section">
-    <p class="section-intro">每日生產不用自己填：在「入口網站同步」按書籤，就會帶入總表的半成品入庫、生產轉現貨與半成品轉現貨。這裡只看紀錄。</p>
-    <div class="notice need-portal">要更新數字，請到入口網站的物管駕駛艙按「庫存效期」書籤。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>
+    <p class="section-intro">每日生產不用自己填：App 每 30 分鐘自動從入口網站 API 帶入總表的生產數字。這裡只看紀錄。</p>
+    <div class="notice need-portal">數字每 30 分鐘自動從入口網站 API 同步；要馬上更新，到「入口網站同步」按「立即同步」。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>
     <div class="panel"><div class="panel-head"><div><h2>每日生產紀錄</h2><p id="productionCount">0 筆資料</p></div><div class="toolbar"><input id="productionFilter" class="search" type="search" placeholder="搜尋日期／產品／批號" aria-label="搜尋生產紀錄"><button type="button" class="btn small" data-action="csv-production">匯出 CSV</button></div></div><div id="productionTable" class="table-scroll"></div></div>
   </section>
 
   <section id="shipment" class="section">
-    <p class="section-intro">每日出貨不用自己填：在「入口網站同步」按書籤，就會帶入總表的實際揀貨，系統自動依流程扣現貨、半成品（先到期先出）與當天生產，不夠的列為缺口。這裡只看紀錄。</p>
-    <div class="notice need-portal">要更新數字，請到入口網站的物管駕駛艙按「庫存效期」書籤。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>
+    <p class="section-intro">每日出貨不用自己填：App 每 30 分鐘自動從入口網站 API 帶入總表的實際揀貨，系統自動依流程扣現貨、半成品（先到期先出）與當天生產，不夠的列為缺口。這裡只看紀錄。</p>
+    <div class="notice need-portal">數字每 30 分鐘自動從入口網站 API 同步；要馬上更新，到「入口網站同步」按「立即同步」。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>
     <div class="panel"><div class="panel-head"><div><h2>每日出貨紀錄</h2><p id="shipmentCount">0 筆資料</p></div><div class="toolbar"><input id="shipmentFilter" class="search" type="search" placeholder="搜尋日期／產品／出貨單" aria-label="搜尋出貨紀錄"><button type="button" class="btn small" data-action="csv-shipment">匯出 CSV</button></div></div><div id="shipmentTable" class="table-scroll"></div></div>
   </section>
 
@@ -127,18 +127,20 @@
     <div class="panel"><div class="panel-head"><div><h2>半成品／現貨增減紀錄</h2><p id="adjustCount"></p></div><div class="toolbar"><input id="adjustFilter" class="search" type="search" placeholder="搜尋日期／產品／原因" aria-label="搜尋半成品增減"><button type="button" class="btn small" data-action="csv-adjust">匯出 CSV</button></div></div><div id="adjustTable" class="table-scroll"></div></div>
   </section>
   <section id="portal" class="section">
-    <div class="notice"><span id="portalFlow"></span>用<strong>品號</strong>對應產品，只同步 <strong id="portalPrefixText">CK、CC、CA、CL、CS、KA</strong> 開頭的品號（品名有「擺盤」的不需要，一律略過）。入口網站要 Google 登入，所以用書籤一鍵帶過來，不用抄數字。</div>
+    <div class="notice"><span id="portalFlow"></span>用<strong>品號</strong>對應產品，只同步 <strong id="portalPrefixText">CK、CC、CA、CL、CS、KA</strong> 開頭的品號（品名有「擺盤」的不需要，一律略過）。</div>
     <div id="portalKpis" class="grid-kpi"></div>
-    <div class="panel"><div class="panel-head"><div><h2>怎麼同步</h2><p>電腦版 Chrome／Edge；手機沒有書籤列，請用電腦操作</p></div></div><div class="panel-body">
-      <p><button type="button" class="btn primary need-portal" data-action="portal-api-sync">用入口網站 API 同步（不用書籤）</button> <span class="helper">2026-12-01 起：雲端後端直接讀總表最近 14 天，結果跟書籤一樣；後端還沒設定金鑰時會提示，請改用下面的書籤。</span></p>
+    <div class="panel"><div class="panel-head"><div><h2>自動同步</h2><p>不用再到入口網站按書籤</p></div></div><div class="panel-body">
+      <p><button type="button" class="btn primary need-portal" data-action="portal-api-sync">立即同步</button> <span class="helper">2026-12-02 起：App 打開後每 30 分鐘自動用入口網站 API 讀總表最近 14 天（只讀，不會改動入口網站的資料）；有人同步過 30 分鐘內就不重複讀。要馬上更新數字就按「立即同步」。</span></p>
+      <details><summary class="helper">備用：API 讀不到時（例如金鑰失效）才用書籤</summary>
       <ol class="step-list">
         <li>第一次：把這顆按鈕<strong>拖曳到瀏覽器的書籤列</strong>（按 Ctrl+Shift+B 可以顯示書籤列）：<br><a class="btn primary bm-btn" id="portalBm" href="#portal" draggable="true">同步生產與出貨</a></li>
         <li>打開<a href="https://cheeseduke.flowings.app/logistics-console" target="_blank" rel="noopener">入口網站的總表</a>並登入（Google 登入），等表格出現。</li>
         <li>在<strong>入口網站的頁面上</strong>按書籤列的「同步生產與出貨」→ 會自動回到這個 App，存好並同步給大家。</li>
       </ol>
       <p class="helper">書籤一次讀最近 14 天的總表（只讀，不會改動入口網站的任何資料），數字放在網址 # 後面，不會傳給任何伺服器。同一天、同一個品號只會有一筆，重複同步會更新成入口網站最新的數字，不會重複登錄；入口網站改過數字，再同步一次就好。生產的製作日期與批號用入庫日期，有效日期＝入庫日期＋產品保存天數。</p>
+      </details>
     </div></div>
-    <div class="panel"><div class="panel-head"><div><h2>門市出庫（揀貨總表）</h2><p id="storeOutInfo"></p></div><div class="toolbar"><button type="button" class="btn small need-storeout" data-action="store-out">從揀貨總表帶入門市入貨</button></div></div><div class="panel-body"><p class="helper">雲端後端讀「揀貨總表」<strong>今天</strong>的排單表（分頁「月日排」，例如 1113排），用跟「商品總計」分頁一樣的條件加總<strong>京站、A11、東橋</strong>的出庫量，存成各門市那天的<strong>入貨</strong>（入貨日＝排單日；只讀數量，不讀任何客人資料）。最近 3 天還沒帶入過的日子會一起補，已經帶入過的過去日子不動。批號照總公司當天的出貨扣批自動推定，門市人員可以在門市頁的「明細」更正。用書籤同步入口網站時會自動帶入今天的；揀貨總表今天的數字改了，再帶入一次就會更新。</p></div></div>
+    <div class="panel"><div class="panel-head"><div><h2>門市出庫（揀貨總表）</h2><p id="storeOutInfo"></p></div><div class="toolbar"><button type="button" class="btn small need-storeout" data-action="store-out">從揀貨總表帶入門市入貨</button></div></div><div class="panel-body"><p class="helper">雲端後端讀「揀貨總表」<strong>今天</strong>的排單表（分頁「月日排」，例如 1113排），用跟「商品總計」分頁一樣的條件加總<strong>京站、A11、東橋</strong>的出庫量，存成各門市那天的<strong>入貨</strong>（入貨日＝排單日；只讀數量，不讀任何客人資料）。最近 3 天還沒帶入過的日子會一起補，已經帶入過的過去日子不動。批號照總公司當天的出貨扣批自動推定，門市人員可以在門市頁的「明細」更正。同步入口網站時會自動帶入今天的；揀貨總表今天的數字改了，再帶入一次就會更新。</p></div></div>
     <div class="panel need-setting"><div class="panel-head"><div><h2>同步設定</h2><p>起算日以前的數字不匯入，避免和期初庫存重複計算；流程模式依日期切換；只同步指定開頭的品號</p></div></div><div class="panel-body"><form id="portalFromForm" class="form-grid" novalidate><div class="field"><label for="portalFrom">起算日</label><input id="portalFrom" type="date"><span class="hint" id="portalFromHint"></span></div><div class="field"><label for="portalStockFrom">改用全現貨模式的日期</label><input id="portalStockFrom" type="date"><span class="hint">空白＝繼續用半成品模式；這天（含）以後的日期用全現貨模式</span></div><div class="field span2"><label for="portalPrefixes">要同步的品號開頭</label><input id="portalPrefixes" placeholder="CK, CC, CA, CL, CS, KA" maxlength="120" autocomplete="off"><span class="hint">用逗號分開；例如 CK 代表 CK-01、CK-01|YB-08 等。其他開頭的品號一律略過</span></div><div class="field"><label class="spacer-label">&nbsp;</label><div class="form-actions"><button type="submit" class="btn primary">儲存設定</button></div></div></form></div></div>
     <div class="panel"><div class="panel-head"><div><h2>已同步的每日數字</h2><p id="portalCount">入口網站帶入的生產與出貨紀錄，依日期彙總</p></div></div><div id="portalTable" class="table-scroll"></div></div>
   </section>

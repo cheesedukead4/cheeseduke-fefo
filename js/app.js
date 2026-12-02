@@ -717,8 +717,8 @@ function renderDailyCheck(today, ledger) {
   let todo = 0;
   const rows = days.map(d => {
     const flag = (html, bad) => { if (bad) todo++; return html; };
-    // 之後的日子有總表資料、這天沒有＝那天總表沒有數字（例如公休；書籤一次讀 14 天，有的話會一起帶入）
-    const c1 = portal.has(d) ? B('已同步', 'ok') : d < lastPortal ? B('沒有資料', 'other', '這天總表沒有數字（例如公休）') : flag(B('沒同步', 'due', '這天還沒有從入口網站帶入生產、出貨。請在入口網站按書籤「同步生產與出貨」（一次讀最近 14 天）'), true);
+    // 之後的日子有總表資料、這天沒有＝那天總表沒有數字（例如公休；API 一次讀 14 天，有的話會一起帶入）
+    const c1 = portal.has(d) ? B('已同步', 'ok') : d < lastPortal ? B('沒有資料', 'other', '這天總表沒有數字（例如公休）') : flag(B('沒同步', 'due', `這天還沒有從入口網站帶入生產、出貨。App 每 ${PORTAL_AUTO_MIN} 分鐘會自動用入口網站 API 同步（一次讀最近 14 天）；要馬上同步，到「入口網站同步」按「立即同步」`), true);
     const early = d < repStart, mk = sysMark(d);
     const c2 = link('allocations', d, txDays.has(d) ? B('已匯入', 'ok') : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 開單的交易明細表還沒匯入（按「匯入系統報表」）`), true));
     const c3 = mk ? B('已匯入', 'ok') : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 的調整明細表還沒匯入（按「匯入系統報表」）`), true);
@@ -772,7 +772,7 @@ function renderDailyCheck(today, ledger) {
     const cG3 = `<div class="exp-chips"><span class="chk-sum">銷售 ${nSale}/${SHOPS.length}</span>${g3.length ? ' ' + g3.join(' ') : ''}</div>`;
     return `<tr>${td(`<strong>${esc(md(d))}</strong> <span class="who">${esc(WEEK[new Date(d + 'T00:00:00').getDay()])}</span>`)}${td(c1)}${td(c2)}${td(c3)}<td class="exp-cell">${c4}</td>${td(c5)}<td class="exp-cell">${cG1}</td><td class="exp-cell">${cG2}</td><td class="exp-cell">${cG3}</td></tr>`;
   });
-  $('dcInfo').textContent = days.length ? `最近 ${days.length} 天（昨天往前）。每天早上：入口網站按書籤同步 → 「匯入系統報表」選前一天的交易明細表和調整明細表 → 看這張表${todo ? `；有 ${todo} 格要處理（滑鼠移到格子上看原因，按一下跳到那一頁）` : '；目前沒有要處理的'}` : '還沒有資料';
+  $('dcInfo').textContent = days.length ? `最近 ${days.length} 天（昨天往前）。每天早上：「匯入系統報表」選前一天的交易明細表和調整明細表 → 看這張表（生產、出貨每 ${PORTAL_AUTO_MIN} 分鐘自動從入口網站 API 同步）${todo ? `；有 ${todo} 格要處理（滑鼠移到格子上看原因，按一下跳到那一頁）` : '；目前沒有要處理的'}` : '還沒有資料';
   box.innerHTML = table(['日期', '入口網站同步', '交易明細（開單日）', '調整明細', '總公司核對', '生產 vs 總表', '門市①商品總計', '門市②入庫單', '門市銷售'], rows, '還沒有資料');
   const sd = SHOPS.map(s => { const n = shopAlertN[s.id] || {}; return n.soon || n.exp ? link('shop-' + s.id, '', `${esc(s.name)}${n.soon ? ` ${B(`快到期 ${n.soon} 項`, 'due')}` : ''}${n.exp ? ` ${B(`已過期 ${n.exp} 項`, 'bad')}` : ''}`) : ''; }).filter(Boolean);
   const hq = [dashDue.stock ? B(`現貨到期 ${dashDue.stock} 批`, 'due') : '', dashDue.semi ? B(`半成品到期 ${dashDue.semi} 批`, 'due') : '', dashDue.expired ? B(`已過期 ${dashDue.expired} 批`, 'bad') : ''].filter(Boolean);
@@ -1814,11 +1814,14 @@ async function shopAudPosImport(sid, picked) {
   });
 }
 // 入口網站同步改用 API（不用書籤）：讀總表最近 14 天，轉成跟書籤第 6 版一樣的資料，照同一套規則存
-async function portalApiSync() {
+// quiet＝自動同步：不跳頁、數字沒變不提示，讀不到只提示一次（同一個分頁）
+let portalAutoErrShown = false;
+async function portalApiSync({ quiet = false } = {}) {
   if (!canPortal()) return;
   const to = TODAY(), from = addDays(to, -PORTAL_DAYS);
-  toast(`正在從入口網站 API 讀總表 ${md(from)}～${md(to)}…`);
-  let d; try { d = await exportApi('daily-summary', { from, to, prefix: portalPrefixes().join(',') }); } catch (e) { toast('讀不到總表：' + exportErr(e), true, 9000); return; }
+  if (!quiet) toast(`正在從入口網站 API 讀總表 ${md(from)}～${md(to)}…`);
+  let d; try { d = await exportApi('daily-summary', { from, to, prefix: portalPrefixes().join(',') }); }
+  catch (e) { if (!quiet || !portalAutoErrShown) toast(`${quiet ? '入口網站自動同步失敗' : '讀不到總表'}：${exportErr(e)}${quiet ? '（可以到「入口網站同步」按「立即同步」再試）' : ''}`, true, 9000); if (quiet) portalAutoErrShown = true; return; }
   const N = v => Number(v) || 0, D = {}, ng = [];
   for (const day of d.days || []) {
     if (!isDate(day.date)) continue;
@@ -1832,10 +1835,20 @@ async function portalApiSync() {
     if (rows.some(r => r.gapStock == null)) ng.push(day.date);
     D[day.date] = L;
   }
-  if (!Object.keys(D).length) { toast('入口網站沒有回傳任何日期的總表', true); return; }
+  if (!Object.keys(D).length) { if (!quiet) toast('入口網站沒有回傳任何日期的總表', true); return; }
   const s = btoa(unescape(encodeURIComponent(JSON.stringify({ v: 6, t: to, d: D, ng, w: '' })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  try { sessionStorage.setItem(PORTAL_PENDING, s); } catch (e) { toast('瀏覽器不能暫存資料，請改用書籤', true); return; }
-  applyPortalPending();
+  try { sessionStorage.setItem(PORTAL_PENDING, s); } catch (e) { if (!quiet) toast('瀏覽器不能暫存資料，請改用書籤', true); return; }
+  applyPortalPending({ quiet });
+}
+// 自動同步（2026-12-02 起不用到入口網站按書籤）：打開 App 後、之後每分鐘檢查一次，
+// 距離上次同步（任何人、任何裝置，看 settings 'portal'.at）超過 PORTAL_AUTO_MIN 分鐘才用 API 讀總表最近 14 天
+const PORTAL_AUTO_MIN = 30;
+let portalAutoBusy = false;
+async function portalAutoSync() {
+  if (portalAutoBusy || portalApplying || !window.FEAuth || !FEAuth.user() || loading() || !canPortal()) return;
+  const m = portalMeta(); if (m.at && Date.now() - m.at < PORTAL_AUTO_MIN * 60000) return;
+  portalAutoBusy = true;
+  try { await portalApiSync({ quiet: true }); } finally { portalAutoBusy = false; }
 }
 // 當作期初（重新開始，2026-11-26 起）：實盤的每一列記成總公司的期初庫存（入帳日＝盤點隔天；當天開始前的盤點＝當天），
 // 起算日改成那天（書籤不會再帶入更早的日子），總表那天的期初現貨也不再帶入（避免重複）。要先清空那天以前的舊紀錄
@@ -3061,7 +3074,7 @@ function cleanPortal(p) {
   return { days, v: p.v, hasStock: p.v >= 2, hasConvert: p.v >= 3, hasAdjust: p.v >= 4, hasExtra: p.v >= 5, hasProd: p.v >= 6, noGap: new Set(p.v >= 5 && Array.isArray(p.ng) ? p.ng.filter(isDate) : []), warn: typeof p.w === 'string' ? p.w.slice(0, 300) : '' };
 }
 let portalApplying = false;
-function applyPortalPending() {
+function applyPortalPending({ quiet = false } = {}) {
   if (portalApplying || loading() || !window.FEAuth || !FEAuth.user()) return;
   let raw = null; try { raw = sessionStorage.getItem(PORTAL_PENDING); } catch (e) {}
   if (!raw) return;
@@ -3192,8 +3205,9 @@ function applyPortalPending() {
     const range = dates.length ? `${shortDate(dates[0])}～${shortDate(dates[dates.length - 1])}` : '沒有可匯入的日期';
     const parts = [okP ? `${modeB === dates.length && dates.length ? '當天生產' : modeB ? '半成品入庫／當天生產' : '半成品入庫'} ${sum.pN} 筆（${fmt(sum.pQ)} 個）` : '', okP && c.hasStock && sum.qN ? `生產轉現貨 ${sum.qN} 筆（${fmt(sum.qQ)} 個）` : '', okP && c.hasConvert && sum.cN ? `半成品轉現貨 ${sum.cN} 筆（${fmt(sum.cQ)} 個）` : '', okP && c.hasAdjust && sum.jN ? `半成品／現貨增減 ${sum.jN} 筆${sum.gN ? `（其中隔夜差異 ${sum.gN} 筆）` : ''}` : '', okS ? `出貨 ${sum.sN} 筆（${fmt(sum.sQ)} 個）` : ''].filter(Boolean).join('、');
     const notes = [modeB ? `${modeB === dates.length ? '全部' : `其中 ${modeB} 天`}用全現貨模式（${stockFromDate()} 起）` : '', stockOpen.set ? `期初現貨 ${stockOpen.n} 個品號（${fmt(stockOpen.q)} 個，${from}）` : '', !c.hasExtra ? '這是舊版書籤，' + (!c.hasStock ? '沒有帶入現貨' : !c.hasConvert ? '沒有帶入半成品轉現貨' : !c.hasAdjust ? '沒有帶入半成品／現貨增減' : '沒有帶入總表的手動數字與隔夜差異') + '，請到「入口網站同步」重新拖曳書籤' : '', dates.some(d => c.noGap.has(d)) ? `${dates.filter(d => c.noGap.has(d)).map(shortDate).join('、')} 沒讀到前一天的總表，隔夜差異沒有更新` : '', newProducts.length ? `新增產品 ${newProducts.length} 項` : '', skippedCodes.size ? `略過 ${prefixes.join('、')} 以外的品號 ${skippedCodes.size} 個` : '', excludedCodes.size ? `略過${EXCLUDE_WORDS.join('、')} ${excludedCodes.size} 個品號` : '', before.length ? `起算日 ${from} 以前的 ${before.length} 天沒有匯入` : '', !okP ? '你沒有生產權限，生產數字沒有存' : '', !okS ? '你沒有出貨權限，出貨數字沒有存' : '', c.warn ? '注意：' + c.warn : ''].filter(Boolean).join('；');
-    toast(`已同步入口網站 ${range}：${parts}${changed ? '' : '（數字都沒變）'}${notes ? '。' + notes : ''}`, false, 10000);
-    go('portal');
+    // 自動同步：不跳頁，數字有變才提示
+    if (!quiet) { toast(`已同步入口網站 ${range}：${parts}${changed ? '' : '（數字都沒變）'}${notes ? '。' + notes : ''}`, false, 10000); go('portal'); }
+    else if (changed) toast(`入口網站已自動同步 ${range}：${parts}`, false, 7000);
     // 接著帶入門市出庫（揀貨總表：今天＋最近 3 天還沒帶入的），結果在入口網站的提示之後顯示
     if (dates.length) setTimeout(() => syncStoreOut(storeOutDates(), { quiet: true, delay: 7000 }), 50);
   } catch (e) { toast('入口網站資料讀取失敗：' + e.message, true, 8000); }
@@ -3231,7 +3245,7 @@ function renderPortal() {
   $('portalKpis').innerHTML = [
     ['上次同步', m.at ? new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '還沒同步過', m.by || '', m.at ? '' : 'warn'],
     ['目前流程', nowB ? '全現貨模式' : '半成品模式', sf ? (nowB ? `${sf} 起` : `${sf} 起改全現貨`) : '尚未設定切換日期', nowB ? 'warn' : ''],
-    ['期初現貨', m.stockOpenDate ? `${fmt(m.stockOpenQ)} 個` : '還沒帶入', m.stockOpenDate ? `${m.stockOpenN} 個品號（${m.stockOpenDate}）` : '用新版書籤同步一次就會帶入', m.stockOpenDate ? '' : 'warn'],
+    ['期初現貨', m.stockOpenDate ? `${fmt(m.stockOpenQ)} 個` : '還沒帶入', m.stockOpenDate ? `${m.stockOpenN} 個品號（${m.stockOpenDate}）` : '同步一次就會帶入', m.stockOpenDate ? '' : 'warn'],
     ['起算日', from || '不限', m.last ? `上次同步 ${shortDate(m.first)}～${shortDate(m.last)}` : (isDate(m.syncFrom) ? '手動設定' : '期初庫存入帳日的隔天'), ''],
   ].map(([l, v, d, c]) => `<article class="kpi ${c}"><div class="kpi-label">${esc(l)}</div><div class="kpi-value" style="font-size:20px">${esc(v)}</div><div class="kpi-desc">${esc(d)}</div></article>`).join('');
   const fEl = $('portalFrom'); if (document.activeElement !== fEl) fEl.value = from || '';
@@ -3454,7 +3468,9 @@ function hbarInit() {
 }
 
 buildShops(); bind(); resetForms(); hbarInit(); showView(location.hash.slice(1) || 'dashboard'); renderSync();
-FEAuth.ready.then(() => { applyPerms(); rebuild(); resetForms(); render(); applyPortalPending(); });
+FEAuth.ready.then(() => { applyPerms(); rebuild(); resetForms(); render(); applyPortalPending(); setTimeout(portalAutoSync, 4000); });
+// 入口網站 API 自動同步：每分鐘檢查，距離上次同步超過 30 分鐘才讀（見 portalAutoSync）
+setInterval(portalAutoSync, 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   window.addEventListener('load', () => { navigator.serviceWorker.register('service-worker.js').catch(() => {}); });
 }
