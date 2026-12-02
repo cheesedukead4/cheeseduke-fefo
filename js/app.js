@@ -419,6 +419,7 @@ const manageCol = type => can(permFor(type)) ? ['管理'] : [];
 const manageCell = (kind, id) => String(id).startsWith('pt-') ? (can(permFor(kind)) ? td('<span class="pill other" title="入口網站同步的數字，要修改請在入口網站改後再同步">入口網站</span>') : '') : can(permFor(kind)) ? td(`<div class="segment">${kind === 'opening' ? `<button type="button" class="btn small" data-action="edit-${kind}" data-id="${esc(id)}">修改</button>` : ''}<button type="button" class="btn small danger" data-action="delete-${kind}" data-id="${esc(id)}">刪除</button></div>`) : '';
 
 const VIEWS = { dashboard: ['營運總覽', '每日生產、出貨及批次有效日期，即時統整。'], opening: ['期初庫存建檔', '原始庫存按製作日期分開管理，不需擔心同批不同效期。'], production: ['每日生產紀錄', '入口網站同步帶入的每日生產，自動增加可出貨批次庫存。'], shipment: ['每日出貨紀錄', '入口網站同步帶入的實際揀貨，自動從有效期最近的庫存開始扣除。'], portal: ['入口網站同步', '從入口網站總表帶入每日半成品入庫（生產）與實際揀貨（出貨）。'], batches: ['批次庫存與效期', '依製作日期和有效日期追蹤每一批剩餘量。'], allocations: ['出貨扣批明細', '每張出貨單實際扣除了哪些製作日期，一目了然。'], products: ['產品庫存總表', '總庫存、近效期及過期量依產品清楚呈現。'], manage: ['資料與設定', '備份、效期預警及產品基本設定。'], users: ['人員與權限', '管理誰可以登入，以及每個人能做的事。'] };
+VIEWS.picklist = ['今日揀貨單', '今天出庫（寄門市）和宅配要拿哪個效期幾個：宅配先拿最早到期的，比較新的寄門市。'];
 VIEWS.adjust = ['半成品／現貨增減', '總公司半成品與現貨的增加、減少（入口網站帶入或手動登錄），庫存、轉現貨與出貨扣批跟著重算。'];
 VIEWS.audit = ['庫存盤點', '照批次庫存與有效日期盤點，對齊帳上與實際的批號、效期。'];
 VIEWS.batchrule = ['批號產生', '依批號規則，每天生產的自動帶入批號與有效日期。'];
@@ -430,6 +431,7 @@ function showView(view) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   $('pageTitle').textContent = VIEWS[view][0]; $('pageSub').textContent = VIEWS[view][1];
   if (view === 'users') loadUsers();
+  if (view === 'picklist' && !loading()) renderPickList();
   if (changed) try { window.scrollTo({ top: 0 }); } catch (e) {}
 }
 function go(view) { if (location.hash.slice(1) !== view) location.hash = view; else showView(view); }
@@ -438,7 +440,7 @@ let renderQueued = false;
 function scheduleRender() { if (renderQueued) return; renderQueued = true; setTimeout(() => { renderQueued = false; render(); }, 0); }
 function render() {
   const today = TODAY(), current = calculateLedger(today), full = calculateLedger(), groups = groupLots(current), prod = productSummary(current, today);
-  renderDashboard(today, current, groups, prod); renderOpening(); renderProduction(); renderShipments(full); renderBatches(groups, today); renderAllocations(full); renderProducts(prod); renderSettings(); renderPortal(); renderShops(today); try { renderDailyCheck(today, full); } catch (e) { console.error('每日檢查', e); } renderBatchRule(today); renderAdjust(full); renderAudit();
+  renderDashboard(today, current, groups, prod); renderOpening(); renderProduction(); renderShipments(full); renderBatches(groups, today); renderAllocations(full); renderProducts(prod); renderSettings(); renderPortal(); renderShops(today); try { renderDailyCheck(today, full); } catch (e) { console.error('每日檢查', e); } renderBatchRule(today); renderAdjust(full); renderAudit(); if (currentView === 'picklist') renderPickList();
   $('productNames').innerHTML = byProductName(data.products).map(p => `<option value="${esc(p.name)}"></option>`).join('');
   const empty = !data.opening.length && !data.movements.length;
   $('welcome').hidden = loading() || !empty || !(isAdmin() || can('produce'));
@@ -624,6 +626,57 @@ function renderAllocations(ledger) {
   $('allocationCount').textContent = rows.length ? `${day}：${rows.length} 項產品，扣貨 ${fmt(allQ)} 個（現貨 ${fmt(stockQ)}、半成品 ${fmt(clampQty(allQ - stockQ))}）${shortQ ? `，缺口 ${fmt(shortQ)} 個` : ''}；用上方的日期或「前一天／後一天」切換` : `${day} 沒有出貨扣批紀錄`;
   const chip = a => `<span class="pill ${a.pool === '現貨' ? 'future' : 'other'} exp-chip" title="${esc(`${a.pool}｜${a.lab}｜製作 ${a.mfg}｜效期 ${expShow(a.exp)}`)}"><span class="mono">${esc(a.lab)}</span> ${esc(a.pool)} ×${esc(fmt(a.q))}</span>`;
   $('allocationTable').innerHTML = table(['產品', `${md(day)} 扣的批號／製作日期（先到期先扣）`, '出貨需求#', '扣貨#', '缺口#', '明細'], rows.map(g => `<tr>${td(`<strong>${esc(g.product)}</strong>`)}<td class="exp-cell"><div class="exp-chips">${[...g.parts.values()].map(chip).join('')}${g.short ? `<span class="pill bad exp-chip">缺 ${esc(fmt(g.short))}</span>` : ''}</div></td><td class="num">${fmt(reqOf.get(g.product) || 0)}</td><td class="num">${fmt(qOf(g))} ${esc(getUnit(g.product))}</td><td class="num">${g.short ? badge(fmt(g.short), 'bad') : '—'}</td>${detailBtn('allocation', g.product)}</tr>`), `${day} 沒有出貨扣批紀錄`);
+}
+/* ---------- 今日揀貨單（總公司，2026-12-02 起） ----------
+   今天出庫（寄門市）和宅配要拿哪個效期幾個。數量用入口網站 daily-summary 的需求分開欄位（入口網站同步時存在 settings 'demand'，只存今天）：
+   出庫＝demandOutbound、宅配今＝demandHomeToday、專屬宅配＝demandSpecial（另外生產，不從現貨分，只列數量）。
+   效期：照現在的帳，把那天的出貨先拿掉（那天的生產、增減照算），剩下的庫存照先到期先出分——宅配先拿最早到期的，再分給出庫
+   （使用者決定：門市入貨後還要再賣 15 天，比較新的寄門市）。之前就有的庫存先、當天生產的最後；期初現貨（沒有效期）當最舊的。擺盤不列。 */
+function pickListData() {
+  const dm = FEStore.get('settings', 'demand') || {}, day = isDate(dm.date) ? dm.date : '';
+  if (!day || !dm.rows) return { day, dm, rows: [] };
+  const L = calculateLedger(day, { ...data, movements: data.movements.filter(m => !(m.type === 'shipment' && m.date === day)) });
+  const byCode = new Map(); for (const p of data.products) { if (p.virtual) continue; const c = productCodeOf(p.name).toUpperCase(); if (!byCode.has(c)) byCode.set(c, p); }
+  const old = l => l.source === 'opening' || l.entryDate < day ? 0 : 1, noExp = l => l.expiryDate === NO_EXPIRY ? 0 : 1, rows = [];
+  for (const [code, v] of Object.entries(dm.rows)) {
+    const [out, home, special, , nm] = v, p = byCode.get(code), name = p ? p.name : `${code} ${nm || ''}`.trim();
+    if (isExcluded(name) || !(out > 0 || home > 0 || special > 0)) continue;
+    const lots = p ? L.lots.filter(l => l.product === p.name && l.remaining > 1e-7 && l.entryDate <= day && (l.expiryDate === NO_EXPIRY || l.expiryDate >= day)).map(l => ({ l, left: l.remaining }))
+      .sort((a, b) => old(a.l) - old(b.l) || noExp(a.l) - noExp(b.l) || cmp(a.l.expiryDate, b.l.expiryDate) || cmp(a.l.manufactureDate, b.l.manufactureDate) || cmp(a.l.entryDate, b.l.entryDate)) : [];
+    const take = need => {
+      const parts = [];
+      for (const x of lots) {
+        if (need <= 1e-7) break; if (x.left <= 1e-7) continue;
+        const q = clampQty(Math.min(need, x.left)); x.left = clampQty(x.left - q); need = clampQty(need - q);
+        const b = x.l.expiryDate === NO_EXPIRY ? '' : lotBatchOn(x.l, x.l.entryDate) || '', k = `${x.l.expiryDate}|${b}`, o = parts.find(y => y.k === k);
+        if (o) o.q = clampQty(o.q + q); else parts.push({ k, exp: x.l.expiryDate, batch: b, q });
+      }
+      return { parts, short: need };
+    };
+    const H = take(home), O = take(out); // 宅配先拿最早到期的，剩下的給出庫
+    rows.push({ code, name, out, home, special, H, O, short: clampQty(H.short + O.short) });
+  }
+  rows.sort((a, b) => productOrder(a.code, b.code));
+  return { day, dm, rows };
+}
+const pickExpLab = x => x.exp === NO_EXPIRY ? '期初現貨' : `效期 ${md(x.exp)}`;
+function renderPickList() {
+  const box = $('pickTable'), info = $('pickInfo'); if (!box) return;
+  const { day, dm, rows } = pickListData();
+  if (!day) { info.textContent = '還沒有今天的需求資料'; box.innerHTML = '<div class="empty">入口網站同步時會帶入今天的出庫、宅配需求。按右上角「重新同步」。</div>'; return; }
+  const chips = (parts, cls) => parts.map(x => `<span class="pill ${cls} exp-chip"><span class="mono">${esc(pickExpLab(x))}</span>${x.batch ? `・<span class="mono">${esc(x.batch)}</span>` : ''} ×${esc(fmt(x.q))}</span>`).join('');
+  const tot = f => clampQty(sumQ(rows, f));
+  info.textContent = `${day}${day !== TODAY() ? '（不是今天：今天的需求還沒同步進來）' : ''}・總表${dm.status === 'locked' ? '已鎖帳' : '還沒鎖帳，數字可能會變'}：宅配 ${fmt(tot(r => r.home))} 個、出庫 ${fmt(tot(r => r.out))} 個、專屬宅配 ${fmt(tot(r => r.special))} 個（${rows.length} 項產品）；上次同步 ${dm.at ? new Date(dm.at).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }) : '—'}。宅配先拿最早到期的，比較新的寄門市；專屬宅配另外生產，只列數量。`;
+  box.innerHTML = table(['產品', '宅配今#', '宅配要拿（效期・批號）', '出庫#', '出庫要拿（效期・批號）', '專屬宅配#', '不夠#'], rows.map(r => `<tr class="${r.short ? 'row-on' : ''}">${td(`<strong>${esc(r.name)}</strong>`)}<td class="num">${r.home ? fmt(r.home) : '—'}</td><td class="exp-cell"><div class="exp-chips">${chips(r.H.parts, 'other') || '—'}</div></td><td class="num">${r.out ? fmt(r.out) : '—'}</td><td class="exp-cell"><div class="exp-chips">${chips(r.O.parts, 'future') || '—'}</div></td><td class="num">${r.special ? fmt(r.special) : '—'}</td><td class="num">${r.short ? badge(fmt(r.short), 'bad') : '—'}</td></tr>`), '今天沒有出庫或宅配');
+}
+// 列印：開一個只有揀貨單的視窗（A4 直式），最後一欄留給揀貨的人打勾
+function pickPrint() {
+  const { day, dm, rows } = pickListData(); if (!day) { toast('還沒有今天的需求資料', true); return; }
+  const lab = parts => parts.map(x => esc(`${pickExpLab(x)}${x.batch ? `（${x.batch}）` : ''} ×${fmt(x.q)}`)).join('<br>') || '—';
+  const body = rows.map(r => `<tr><td>${esc(r.name)}</td><td class="n">${r.home ? fmt(r.home) : ''}</td><td>${r.home ? lab(r.H.parts) : ''}</td><td class="n">${r.out ? fmt(r.out) : ''}</td><td>${r.out ? lab(r.O.parts) : ''}</td><td class="n">${r.special ? fmt(r.special) : ''}</td><td class="n">${r.short ? fmt(r.short) : ''}</td><td></td></tr>`).join('');
+  const w = window.open('', '_blank'); if (!w) { toast('瀏覽器擋住了新視窗，請允許這個網站開彈出視窗', true); return; }
+  w.document.write(`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>今日揀貨單 ${esc(day)}</title><style>body{font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;color:#1E160E;margin:16px}h1{font-size:18px;color:#0F3F25;margin:0 0 4px}p{font-size:12px;margin:0 0 10px}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #4A7C59;padding:4px 6px;vertical-align:top;text-align:left}th{background:#F5EDD8;color:#0F3F25}.n{text-align:right;white-space:nowrap}@page{size:A4 portrait;margin:10mm}</style></head><body><h1>今日揀貨單 ${esc(day)}</h1><p>總表${dm.status === 'locked' ? '已鎖帳' : '還沒鎖帳'}；宅配先拿最早到期的，比較新的寄門市；專屬宅配另外生產。列印 ${esc(new Date().toLocaleString('zh-TW'))}</p><table><thead><tr><th>產品</th><th>宅配今</th><th>宅配要拿</th><th>出庫</th><th>出庫要拿</th><th>專屬宅配</th><th>不夠</th><th>拿好</th></tr></thead><tbody>${body}</tbody></table><script>window.onload=function(){window.print()}<\/script></body></html>`);
+  w.document.close();
 }
 // 交易明細核對（總公司）：這一天（排單日）總表的實際揀貨 vs 交易明細的數量與批號
 // 交易明細照開單日扣（不對排單表）的第一天：揀貨總表 11/30 起沒有排單（2026-12-02 改）
@@ -1001,7 +1054,7 @@ async function sysImportStep2(files) {
     rdaysAll = rdays;
     const want = []; for (let d = addDays(minD, -4); d <= maxD; d = addDays(d, 1)) want.push(d);
     let days = {};
-    try { days = (await FEAuth.api('storeOut', { dates: want })).days || {}; } catch (e) { recvErr = e.code === 'unknown_action' ? '雲端後端還沒更新，不能核對門市入庫' : '讀不到揀貨總表，門市入庫沒有核對：' + (e.message || e); }
+    try { days = await fetchStoreOutDays(want); } catch (e) { recvErr = '讀不到門市出庫量，門市入庫沒有核對：' + storeOutErr(e); }
     const pf = portalPrefixes();
     const pickTot = (d, s) => {
       const v = days[d], m = {}; if (!v || !v.found) return m;
@@ -1822,23 +1875,29 @@ async function portalApiSync({ quiet = false } = {}) {
   if (!quiet) toast(`正在從入口網站 API 讀總表 ${md(from)}～${md(to)}…`);
   let d; try { d = await exportApi('daily-summary', { from, to, prefix: portalPrefixes().join(',') }); }
   catch (e) { if (!quiet || !portalAutoErrShown) toast(`${quiet ? '入口網站自動同步失敗' : '讀不到總表'}：${exportErr(e)}${quiet ? '（可以到「入口網站同步」按「立即同步」再試）' : ''}`, true, 9000); if (quiet) portalAutoErrShown = true; return; }
-  const N = v => Number(v) || 0, D = {}, ng = [];
+  const N = v => Number(v) || 0, D = {}, ng = [], dm = {}; let dmHas = false, dmStatus = '';
   for (const day of d.days || []) {
     if (!isDate(day.date)) continue;
     const L = [], rows = day.rows || [];
     for (const r of rows) {
       const code = clean(r.productCode); if (!code) continue;
-      // 現貨入庫＝當天生產（經半成品包裝的：生產轉現貨＋半成品轉現貨）＋包裝現貨增減；增減另外記，所以生產＝現貨入庫－增減
-      const adj = N(r.stockAdj), prod = Math.max(0, clampQty(N(r.stockIn) - adj)), row = [code, String(r.productName || '').slice(0, 30), 0, N(r.picked), N(r.openStock), N(r.prodToStock), N(r.semiToStock), 0, adj, 0, 0, N(r.manualStock), 0, N(r.gapStock), prod];
+      // 當天生產＝總表的「實際生產」（actualProduction，2026-12-02 起 API 直接給）；舊版 API 沒有時：現貨入庫－包裝現貨增減（增減另外記）
+      const adj = N(r.stockAdj), prod = r.actualProduction != null ? N(r.actualProduction) : Math.max(0, clampQty(N(r.stockIn) - adj)), row = [code, String(r.productName || '').slice(0, 30), 0, N(r.picked), N(r.openStock), N(r.prodToStock), N(r.semiToStock), 0, adj, 0, 0, N(r.manualStock), 0, N(r.gapStock), prod];
       if (row.slice(3).some(v => v)) L.push(row);
+      // 今天的需求分開（今日揀貨單用）：[出庫（寄門市）, 宅配今, 專屬宅配, 預1＋預2＋預3, 品名]
+      if (day.date === to && r.demandOutbound !== undefined) { dmHas = true; const v = [N(r.demandOutbound), N(r.demandHomeToday), N(r.demandSpecial), N(r.demandHomeLater)]; if (v.some(Boolean)) dm[code.toUpperCase()] = [...v, String(r.productName || '').slice(0, 30)]; }
     }
+    if (day.date === to) dmStatus = day.status || '';
     if (rows.some(r => r.gapStock == null)) ng.push(day.date);
     D[day.date] = L;
   }
+  // 存今天的需求分開（settings 'demand'；數字有變才存）
+  if (dmHas) { const o = FEStore.get('settings', 'demand') || {}; if (o.date !== to || o.status !== dmStatus || JSON.stringify(o.rows || {}) !== JSON.stringify(dm)) FEStore.save('settings', { id: 'demand', date: to, status: dmStatus, at: Date.now(), by: myName(), rows: dm }); }
   if (!Object.keys(D).length) { if (!quiet) toast('入口網站沒有回傳任何日期的總表', true); return; }
   const s = btoa(unescape(encodeURIComponent(JSON.stringify({ v: 6, t: to, d: D, ng, w: '' })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   try { sessionStorage.setItem(PORTAL_PENDING, s); } catch (e) { if (!quiet) toast('瀏覽器不能暫存資料，請改用書籤', true); return; }
   applyPortalPending({ quiet });
+  return true;
 }
 // 自動同步（2026-12-02 起不用到入口網站按書籤）：打開 App 後、之後每分鐘檢查一次，
 // 距離上次同步（任何人、任何裝置，看 settings 'portal'.at）超過 PORTAL_AUTO_MIN 分鐘才用 API 讀總表最近 14 天
@@ -2242,13 +2301,39 @@ async function deleteShopRec(sid, id) {
    批號留空＝照總公司當天的出貨扣批自動推定；門市人員更正過的批號會保留。入貨日＝出庫那天，到期日＝入貨日＋門市保存天數。
    只帶入同步品號開頭（CK、CC…）的產品，擺盤不帶；總公司沒有這些產品的出貨資料就推不出批號。 */
 const canStoreOut = sid => can('ship') || can(shopPerm(sid));
+// 門市出庫量從哪裡讀（2026-12-02 起）：STORE_API_FROM（含）以後的排單日讀入口網站 API 3（store-outbound：每天 × 門市 × 完整品號含烙印，
+// 組合品附訂單單號；跟物管駕駛艙「商品總計」列印的出庫量同一套算法，門市申請的補量有算），以前的日子照舊讀揀貨總表（雲端後端 storeOut）。
+// 回傳跟 storeOut 一樣的格式 { 日期: { found, stores: { 門市名: [[品號, 品名, 數量]] }, orders: { 門市名: { 品名: { 訂單單號: 數量 } } }, hq: {} } }；
+// API 沒有「總公司訂的門市單」（hq，商品總計本來就不算），所以 hq 是空的。總表沒開帳的日子 closed（當成那天沒有寄門市，不提醒）
+const STORE_API_FROM = '2026-11-30';
+async function fetchStoreOutDays(dates) {
+  const days = {}, api = [...new Set(dates)].filter(d => d >= STORE_API_FROM).sort(), old = [...new Set(dates)].filter(d => d < STORE_API_FROM);
+  if (old.length) Object.assign(days, (await FEAuth.api('storeOut', { dates: old })).days || {});
+  for (let i = 0; i < api.length;) {
+    let j = i; while (j + 1 < api.length && dayDiff(api[i], api[j + 1]) < 14) j++; // API 一次最多 14 天
+    const d = await exportApi('store-outbound', { from: api[i], to: api[j], store: SHOPS.map(s => s.name).join(','), prefix: portalPrefixes().join(',') });
+    const st = new Map((d.days || []).map(x => [x.date, x.status]));
+    for (const ds of api.slice(i, j + 1)) days[ds] = !st.has(ds) ? { found: false, why: '入口網站沒有回傳這天' } : st.get(ds) == null ? { found: false, closed: true, why: '這天總表沒開帳' } : { found: true, api: true, stores: {}, orders: {}, hq: {} };
+    for (const r of d.rows || []) {
+      const v = days[r.date], shop = SHOPS.find(s => s.name === clean(r.storeCode)); if (!v || !v.found || !shop) continue;
+      const code = clean(r.productCode).toUpperCase(), name = clean(r.productName), q = Number(r.quantity); if (!code || !(q > 0)) continue;
+      (v.stores[shop.name] = v.stores[shop.name] || []).push([code, name, q]);
+      const os = (Array.isArray(r.orders) ? r.orders : []).filter(x => orderNo(x && x.orderNo) && Number(x.quantity) > 0); if (!os.length) continue;
+      const om = v.orders[shop.name] = v.orders[shop.name] || {}, o = om[name] = om[name] || {};
+      for (const x of os) { const k = orderNo(x.orderNo); o[k] = clampQty((o[k] || 0) + Number(x.quantity)); }
+    }
+    i = j + 1;
+  }
+  return days;
+}
+const storeOutErr = e => e && e.code === 'unknown_action' ? '雲端後端還沒更新' : /不支援的資料種類/.test((e && e.message) || '') ? '雲端後端還沒更新（要部署新版才能讀門市出庫量 API）' : exportErr(e);
 const storeOutMeta = () => FEStore.get('settings', 'storeout') || {};
 let storeOutBusy = false, storeOutOldWarned = false;
-// 帶入今天的門市出庫（跟「商品總計」看到的一樣），加上最近 3 天還沒帶入過的日子（那天忘了同步也補得回來，2026-11-20 起）；
-// 已經帶入過的過去日子保留不動。門市入貨日＝排單日
+// 帶入今天和最近 3 天的門市出庫（跟「商品總計」看到的一樣）：入口網站 API 建議每天重讀最近 3 天（鎖帳前數字會變），
+// 2026-12-02 起已經帶入過的日子也重讀、照最新的數字更新（門市確認過的批號保留）。門市入貨日＝排單日
 function storeOutDates() {
-  const t = TODAY(), from = syncFromDate(), has = new Set(data.shops.filter(r => String(r.id).startsWith('pt-in-')).map(r => r.date));
-  return [...[3, 2, 1].map(k => addDays(t, -k)).filter(d => !has.has(d)), t].filter(d => !from || d >= from);
+  const t = TODAY(), from = syncFromDate();
+  return [3, 2, 1, 0].map(k => addDays(t, -k)).filter(d => !from || d >= from);
 }
 async function syncStoreOut(dates, { quiet = false, delay = 0 } = {}) {
   if (storeOutBusy || !window.FEAuth || !FEAuth.user() || loading()) return;
@@ -2257,13 +2342,13 @@ async function syncStoreOut(dates, { quiet = false, delay = 0 } = {}) {
   if (!dates.length) return;
   storeOutBusy = true;
   const t0 = Date.now(), say = (msg, err = false, ms = 9000) => setTimeout(() => toast(msg, err, ms), Math.max(0, delay - (Date.now() - t0)));
-  if (!quiet) toast('正在讀取揀貨總表的門市出庫…', false, 30000);
+  if (!quiet) toast('正在讀取門市出庫量…', false, 30000);
   try {
     let j;
-    try { j = await FEAuth.api('storeOut', { dates }); }
+    try { j = { days: await fetchStoreOutDays(dates) }; }
     catch (e) {
-      if (e.code === 'unknown_action') { if (!quiet || !storeOutOldWarned) say('門市出庫沒有帶入：雲端後端還沒更新。請照使用說明「門市出庫自動帶入」更新雲端後端（只要做一次）', true, 12000); storeOutOldWarned = true; }
-      else say('揀貨總表的門市出庫讀取失敗：' + e.message, true, 10000);
+      if (!quiet || !storeOutOldWarned) say('門市出庫量讀取失敗：' + storeOutErr(e), true, 10000);
+      if (quiet) storeOutOldWarned = true;
       return;
     }
     const prefixes = portalPrefixes(), byCode = new Map(), byName = new Map(), newProducts = [];
@@ -2278,8 +2363,8 @@ async function syncStoreOut(dates, { quiet = false, delay = 0 } = {}) {
     const saves = [], removes = [], who = myName(), at = nowIso(), cnt = Object.fromEntries(SHOPS.map(x => [x.id, 0])), qn = Object.fromEntries(SHOPS.map(x => [x.id, 0])), notFound = [], unknown = new Set();
     for (const ds of dates) {
       const d = (j.days || {})[ds];
-      // 週末等沒有排單的日子，排單表是空的（沒有取貨門市欄）：當成那天沒有寄門市，不提醒、也不動已經帶入的紀錄
-      if (!d || !d.found) { if (!/找不到取貨門市或其他附註/.test((d && d.why) || '')) notFound.push(ds); continue; }
+      // 週末等沒有排單的日子，排單表是空的（沒有取貨門市欄）、或總表沒開帳（API）：當成那天沒有寄門市，不提醒、也不動已經帶入的紀錄
+      if (!d || !d.found) { if (!(d && (d.closed || /找不到取貨門市或其他附註/.test(d.why || '')))) notFound.push(ds); continue; }
       const want = new Set();
       for (const sh of SHOPS) {
         if (!canStoreOut(sh.id)) continue;
@@ -2300,7 +2385,7 @@ async function syncStoreOut(dates, { quiet = false, delay = 0 } = {}) {
         for (const [pname, q] of merged) {
           const id = `pt-in-${sh.id}-${ds}-${productCodeOf(pname)}`, old = existing.get(id), o = ords.get(pname);
           want.add(id); cnt[sh.id]++; qn[sh.id] = clampQty(qn[sh.id] + q);
-          let rec = old ? { ...old, product: pname, quantity: q } : { id, shop: sh.id, type: 'in', date: ds, fromDate: ds, product: pname, quantity: q, batch: '', expiryDate: shopExpiryFor(pname, ds), note: '揀貨總表：門市出庫', seq: nextSeq(), by: who, at };
+          let rec = old ? { ...old, product: pname, quantity: q } : { id, shop: sh.id, type: 'in', date: ds, fromDate: ds, product: pname, quantity: q, batch: '', expiryDate: shopExpiryFor(pname, ds), note: d.api ? '入口網站：門市出庫量' : '揀貨總表：門市出庫', seq: nextSeq(), by: who, at };
           if (hasOrders && productCodeOf(pname).includes('|')) { const { orders: _o, ...rest } = rec; rec = { ...rest, orders: o && Object.keys(o).length ? o : {} }; }
           if (!old || old.quantity !== q || old.product !== pname || JSON.stringify(old.orders || null) !== JSON.stringify(rec.orders || null)) saves.push(rec);
         }
@@ -2317,14 +2402,14 @@ async function syncStoreOut(dates, { quiet = false, delay = 0 } = {}) {
     if (quiet && !changed) return;
     const range = dates.length === 1 ? shortDate(dates[0]) : `${shortDate(dates[0])}～${shortDate(dates[dates.length - 1])}`;
     const parts = SHOPS.filter(x => canStoreOut(x.id)).map(x => `${x.name} ${cnt[x.id]} 項（${fmt(qn[x.id])} 個）`).join('、');
-    const notes = [notFound.length ? `${notFound.map(shortDate).join('、')} 還沒有排單表，沒有帶入` : '', unknown.size ? `${unknown.size} 個品名對不到產品（${[...unknown].slice(0, 3).join('、')}${unknown.size > 3 ? '…' : ''}）` : '', newProducts.length ? `新增產品 ${newProducts.length} 項` : ''].filter(Boolean).join('；');
-    say(`門市入貨已從揀貨總表帶入（${range}）：${parts}${changed ? '' : '（數字都沒變）'}。批號照總公司當天的出貨扣批自動推定${notes ? '。' + notes : ''}`, false, 12000);
+    const notes = [notFound.length ? `${notFound.map(shortDate).join('、')} 還沒有出庫資料，沒有帶入` : '', unknown.size ? `${unknown.size} 個品名對不到產品（${[...unknown].slice(0, 3).join('、')}${unknown.size > 3 ? '…' : ''}）` : '', newProducts.length ? `新增產品 ${newProducts.length} 項` : ''].filter(Boolean).join('；');
+    say(`門市入貨已從${dates.some(x => x >= STORE_API_FROM) ? '入口網站門市出庫量' : '揀貨總表'}帶入（${range}）：${parts}${changed ? '' : '（數字都沒變）'}。批號照總公司當天的出貨扣批自動推定${notes ? '。' + notes : ''}`, false, 12000);
   } finally { storeOutBusy = false; }
 }
 function renderStoreOutInfo() {
   const el = $('storeOutInfo'); if (!el) return;
   const m = storeOutMeta();
-  el.textContent = m.at ? `上次帶入：${new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}（${m.by || '—'}）${m.first === m.last ? shortDate(m.first) : `${shortDate(m.first)}～${shortDate(m.last)}`}：${SHOPS.map(x => `${x.name} ${(m.counts || {})[x.id] || 0} 項`).join('、')}${(m.notFound || []).length ? `；${m.notFound.map(shortDate).join('、')} 沒有排單表` : ''}${(m.unknown || []).length ? `；對不到產品：${m.unknown.slice(0, 5).join('、')}` : ''}` : '還沒有帶入過。按右邊的按鈕，或用書籤同步入口網站時會自動帶入今天的。';
+  el.textContent = m.at ? `上次帶入：${new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}（${m.by || '—'}）${m.first === m.last ? shortDate(m.first) : `${shortDate(m.first)}～${shortDate(m.last)}`}：${SHOPS.map(x => `${x.name} ${(m.counts || {})[x.id] || 0} 項`).join('、')}${(m.notFound || []).length ? `；${m.notFound.map(shortDate).join('、')} 沒有出庫資料` : ''}${(m.unknown || []).length ? `；對不到產品：${m.unknown.slice(0, 5).join('、')}` : ''}` : '還沒有帶入過。按右邊的按鈕，或入口網站自動同步時會一起帶入最近 3 天。';
 }
 /* ---------- 門市入貨確認 ----------
    總公司那天寄門市的這個品號只有一個批號（扣掉交易明細客人的之後）→ 自動確認；出了好幾個批號 → 門市看盒子上的批號，跟推定的一樣按「確認」，不一樣就點正確的批號。
@@ -3339,6 +3424,8 @@ async function handleAction(el) {
   if (a === 'audit-import') return auditXlsxImport();
   if (a === 'audit-api') return auditApiImport();
   if (a === 'portal-api-sync') return portalApiSync();
+  if (a === 'pick-sync') { portalAutoErrShown = false; toast('正在從入口網站重新同步…'); return portalApiSync({ quiet: true }).then(ok => { if (ok) toast('已重新同步今天的出庫、宅配需求'); scheduleRender(); }); }
+  if (a === 'pick-print') return pickPrint();
   if (a === 'rcv-pick') return rcvPick(el.dataset.shop, id, el.dataset.batch);
   if (a === 'rcv-confirm') return rcvConfirm(el.dataset.shop, id, el);
   if (a === 'ocr-slip') { const f = $('ocrFile-' + el.dataset.shop); if (f) { f.value = ''; f.click(); } return; }

@@ -30,6 +30,7 @@
   <div class="nav-title">營運管理</div>
   <nav class="nav" aria-label="主要功能">
     <a class="nav-btn" href="#dashboard" data-view="dashboard"><span class="nav-ico" aria-hidden="true">◫</span>營運總覽</a>
+    <a class="nav-btn need-ship" href="#picklist" data-view="picklist"><span class="nav-ico" aria-hidden="true">☰</span>今日揀貨單</a>
     <button type="button" class="nav-btn need-ship" data-action="sys-import" title="每天早上把前一天的交易明細表、調整明細表一起上傳：門市帳和總公司的出貨批號都會更新"><span class="nav-ico" aria-hidden="true">⇪</span>匯入系統報表</button>
     <a class="nav-btn" href="#opening" data-view="opening"><span class="nav-ico" aria-hidden="true">▣</span>期初庫存建檔</a>
     <a class="nav-btn" href="#production" data-view="production"><span class="nav-ico" aria-hidden="true">▤</span>每日生產紀錄</a>
@@ -82,6 +83,9 @@
     <div class="panel"><div class="panel-head"><div><h2>近期出貨</h2><p>顯示實際出貨、扣批結果與出貨缺口</p></div></div><div id="dashShipments" class="table-scroll"></div></div>
   </section>
 
+  <section id="picklist" class="section">
+    <div class="panel"><div class="panel-head"><div><h2>今日揀貨單</h2><p id="pickInfo"></p></div><div class="toolbar"><button type="button" class="btn small need-portal" data-action="pick-sync">重新同步</button><button type="button" class="btn small primary" data-action="pick-print">列印</button></div></div><div id="pickTable" class="table-scroll"></div></div>
+  </section>
   <section id="opening" class="section">
     <p class="section-intro">登錄開始使用系統前已經有的半成品庫存：只要填製作日期與有效日期，不用批號（轉成現貨時才用轉現貨當天產生批號）。同一產品可有多筆不同製作日期，每筆都會獨立追蹤效期。</p>
     <div class="panel form-area need-produce"><div class="panel-head"><div><h2 id="openingFormTitle">新增期初庫存</h2><p>入帳日決定這批庫存從哪一天開始可以被出貨扣除。</p></div></div><div class="panel-body"><form id="openingForm" class="form-grid" novalidate>
