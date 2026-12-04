@@ -3603,10 +3603,11 @@ setInterval(portalAutoSync, 60000);
 // 自動更新（2026-12-02 起）：新版的 service worker 接手時自動重新整理一次；開著的分頁每 15 分鐘、切回這個分頁時檢查有沒有新版。
 // 開著視窗、游標在輸入框、資料還沒上傳完、正在同步時先等，3 秒後再看（不打斷使用者）。第一次安裝（原本沒有 service worker）不用重新整理。
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  const hadSW = !!navigator.serviceWorker.controller; let swReloading = false;
+  // hadSW：這頁已經有 service worker 接手。第一次安裝（載入時沒有）那次接手不用重新整理，但之後的更新要（2026-12-04 修正：原本整頁都不更新）
+  let hadSW = !!navigator.serviceWorker.controller, swReloading = false;
   const swBusy = () => { const a = document.activeElement, st = FEStore.status().state; return !$('modal').hidden || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || st === 'pending' || st === 'syncing' || portalApplying || storeOutBusy; };
   const swReload = () => { if (swReloading) return; if (swBusy()) { setTimeout(swReload, 3000); return; } swReloading = true; try { sessionStorage.setItem('fe_updated', '1'); } catch (e) {} location.reload(); };
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW) swReload(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW) swReload(); else hadSW = true; });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' }).then(reg => {
       const check = () => reg.update().catch(() => {});
