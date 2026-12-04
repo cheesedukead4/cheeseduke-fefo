@@ -978,7 +978,7 @@ async function txRematchNow() {
      領取（門市倉庫，－）→ 門市「領取」紀錄（imp-take-…），從門市庫存扣
      入庫（門市倉庫，＋）→ 只核對：跟揀貨總表寄那家門市的數量比（排單日＝入庫日或前 1～2 天）；門市入貨照排單日記（揀貨總表帶入），
                            對到的排單日 App 還沒有入貨就一起從揀貨總表帶入
-     生產（倉庫 01，＋）→ 只核對：跟總表那天變成現貨的數量比（半成品轉現貨＋生產轉現貨＋現貨增加；全現貨模式＝當天生產＋現貨增加）
+     生產（倉庫 01，＋）→ 只核對：跟總表那天變成現貨的數量比（半成品轉現貨＋生產轉現貨＋現貨增加；全現貨模式＝當天生產，不算換盒等現貨增加）
      其他（出庫、門市之間調撥、總公司的領取…）不匯入：總公司的增減照總表
    兩種報表都只看同步範圍的品號（CK、CC、CA、CL、CS、KA）。 */
 const ADJ_KIND = { A1: '生產', A2: '出庫', A3: '入庫', '002': '領取' };
@@ -1011,14 +1011,15 @@ function parseAdjDetail(text) {
   });
   return { rows: out, skip, dates: [...new Set(out.map(x => x.date))].sort() };
 }
-// 總表那天變成現貨的數量（每個品號第一段）：半成品轉現貨＋生產轉現貨＋現貨增加；全現貨模式＝當天生產＋現貨增加
+// 總表那天變成現貨的數量（每個品號第一段）：半成品轉現貨＋生產轉現貨＋現貨增加；全現貨模式＝當天生產（總表的實際生產）
+// 全現貨模式不算現貨增加（2026-12-04 起）：換盒（手動現貨把原味改成組合品）、隔夜差異都是現貨增加，POS 的生產單沒有這些
 function stockInOn(d) {
   const m = {}, all = isStockModeDay(d), add = (p, q) => { const c = baseCode(p); m[c] = clampQty((m[c] || 0) + Number(q)); };
   for (const r of data.movements) {
     if (r.date !== d) continue;
     if (r.type === 'convert') add(r.product, r.quantity);
     else if (r.type === 'production' && (all || r.pool === 'stock')) add(r.product, r.quantity);
-    else if (r.type === 'adjust' && r.dir === 'add' && r.pool === 'stock') add(r.product, r.quantity);
+    else if (r.type === 'adjust' && r.dir === 'add' && r.pool === 'stock' && !all) add(r.product, r.quantity);
   }
   return m;
 }
@@ -1205,7 +1206,7 @@ async function sysImportStep2(files) {
     takeRows.length || takeUn.size ? sec('門市領取（調整明細）', `${takeRows.length ? `<div class="table-scroll">${table(['門市', '日期', '領取', '缺口#'], takeRows, '')}</div>` : ''}${takeUn.size ? `<p class="modal-note">產品清單沒有、沒有匯入：${esc([...takeUn].join('、'))}</p>` : ''}`) : '',
     shortRecs.length || shortDrop.length ? sec('入庫少收（排單後 2 天內的入庫單都沒收到，從門市入貨扣回）', shortRecs.length ? `<div class="table-scroll">${table(['門市', '排單日', '品項', '少收#'], shortRecs.map(r => `<tr>${td(esc(shopName(r.shop)))}${tdm(r.date)}${td(esc(r.product))}<td class="num">${fmt(r.quantity)}</td></tr>`), '')}</div>` : '<p class="modal-note">之前記的入庫少收這次都收到了，會刪掉。</p>') : '',
     recvRows.length || recvErr ? sec('門市入庫核對（第二關：入庫單 vs 商品總計，以入庫單為準）', recvErr ? `<div class="notice warning">${esc(recvErr)}</div>` : `<div class="table-scroll">${table(['門市', '入庫日', '入庫#', '對到排單', '揀貨總表寄門市沒有的', '排單還沒收到的'], recvRows, '')}</div><p class="modal-note">入庫單照日期先後，先補最早還沒收齊的排單（入庫日前 2 天到當天），一天的排單可以分好幾張入庫單收。<strong>以入庫單為準</strong>：多收的照入庫單補記成門市入貨，品名先到揀貨總表「總公司訂、取貨門市是門市」的單找（含烙印、入貨日＝排單日），找不到的記成「品項待確認」（入庫單沒有烙印，不當成一般品），請門市在入貨確認選實際品項；排單後 2 天內的入庫單都沒收到的（少收）從門市入貨扣回，記成「入庫少收」。</p>`) : '',
-    prodRows.length ? sec('生產核對（調整明細 vs 總表）', `<div class="table-scroll">${table(['日期', '品號數#', '核對（系統的生產＝總表的半成品轉現貨＋生產轉現貨＋現貨增加）'], prodRows, '')}</div>`) : '',
+    prodRows.length ? sec('生產核對（調整明細 vs 總表）', `<div class="table-scroll">${table(['日期', '品號數#', '核對（系統的生產＝總表的實際生產；半成品模式＝半成品轉現貨＋生產轉現貨＋現貨增加）'], prodRows, '')}</div>`) : '',
     other.size ? `<p class="modal-note">不匯入庫存：${esc([...other].map(([k, q]) => `${k} ${fmt(q)} 個`).join('、'))}（總公司的增減照總表；總公司的出庫、領取會列在交易明細核對表的「調整單」欄，跟總表一起核對）。</p>` : ''
   ].join('');
   const adjDates = [...new Set(adjRows.map(x => x.date))].sort();
@@ -1911,7 +1912,9 @@ async function portalApiSync({ quiet = false } = {}) {
     for (const r of rows) {
       const code = clean(r.productCode); if (!code) continue;
       // 當天生產＝總表的「實際生產」（actualProduction，2026-12-02 起 API 直接給）；舊版 API 沒有時：現貨入庫－包裝現貨增減（增減另外記）
-      const adj = N(r.stockAdj), prod = r.actualProduction != null ? N(r.actualProduction) : Math.max(0, clampQty(N(r.stockIn) - adj)), row = [code, String(r.productName || '').slice(0, 30), 0, N(r.picked), N(r.openStock), N(r.prodToStock), N(r.semiToStock), 0, adj, 0, 0, N(r.manualStock), 0, N(r.gapStock), prod];
+      // 出貨＝實際揀貨＋需調貨（2026-12-04 起）：總表換盒時（例如 CK-30 → CK-30|綠盒|腰帶），組合品用「手動現貨」加進來、送出去的記在「需調貨」，
+      // 總表的期末＝期初＋現貨入庫－實際揀貨－需調貨＋手動現貨，所以需調貨也要當成出貨扣
+      const adj = N(r.stockAdj), prod = r.actualProduction != null ? N(r.actualProduction) : Math.max(0, clampQty(N(r.stockIn) - adj)), ship = clampQty(N(r.picked) + Math.max(0, N(r.shortage))), row = [code, String(r.productName || '').slice(0, 30), 0, ship, N(r.openStock), N(r.prodToStock), N(r.semiToStock), 0, adj, 0, 0, N(r.manualStock), 0, N(r.gapStock), prod];
       if (row.slice(3).some(v => v)) L.push(row);
       // 今天的需求分開（今日揀貨單用）：[出庫（寄門市）, 宅配今, 專屬宅配, 預1＋預2＋預3, 品名]
       if (day.date === to && r.demandOutbound !== undefined) { dmHas = true; const v = [N(r.demandOutbound), N(r.demandHomeToday), N(r.demandSpecial), N(r.demandHomeLater)]; if (v.some(Boolean)) dm[code.toUpperCase()] = [...v, String(r.productName || '').slice(0, 30)]; }
