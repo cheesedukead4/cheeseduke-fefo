@@ -2169,7 +2169,7 @@ function shopLedger(shop, list = data.shops, planIn = null) {
     if (r.type === 'in') {
       // 門市確認過的（填批號、按確認、點選）＋沒確認的照總公司出貨扣批推定（可能拆成好幾個批號）
       const parts = plan.get(r.id) || [{ batch: '', qty: r.quantity, unknown: true }];
-      parts.forEach((p, k) => lots.push({ id: `${r.id}#${k}`, recId: r.id, product: r.product, batch: p.batch || '', guess: !p.confirmed, opening: !!p.opening, expiry: shopExp(r), date: r.date, qty: p.qty, left: p.qty }));
+      parts.forEach((p, k) => lots.push({ id: `${r.id}#${k}`, recId: r.id, product: r.product, batch: p.batch || '', guess: !p.confirmed, opening: !!p.opening, inf: !!p.inferred, expiry: shopExp(r), date: r.date, qty: p.qty, left: p.qty }));
       continue;
     }
     // 門市帳起算日（第一筆入貨那天）以前的銷售／報廢／領取不扣：那時門市帳還沒開始，架上的貨沒有建檔（2026-11-23 起）
@@ -2299,10 +2299,63 @@ function shopBatchPlan(list = data.shops) {
     if (shipped.length === 1 && shipped[0] && shipped[0] !== '期初現貨') for (const p of parts) if (!p.confirmed && !p.unknown && p.batch === shipped[0]) { p.confirmed = true; p.auto = true; }
     plan.set(r.id, parts);
   }
+  inferOpeningBatches(list, plan);
   if (list === data.shops) shopPlanMemo = { data, plan };
   return plan;
 }
+/* 期初現貨的推定批號（2026-12-05 起）：總公司 11/30 盤點有一批沒有出產日（入口網站只追到 11/27、11/30），記成「期初現貨」先寄門市，
+   門市 12/01 起的入貨就推成期初現貨、看不到批號。門市 POS 賣出（交易明細表的批號）、調整明細表報廢／領取的批號裡，
+   期初入帳日以前做的批號，先扣掉門市自己盤點和其他入貨本來就有的，剩下的一定是從期初現貨來的 → 照賣出日期分給那天（含）以前入的期初現貨（早入的先）；
+   分剩的（還在架上）記成門市賣過、最新的那個舊批號（這間門市沒有就看其他門市、再看總公司帳上的）。都是推定，門市可以在入貨確認更正 */
+function inferOpeningBatches(list, plan) {
+  const openD = data.opening.reduce((m, r) => r.expiryDate === NO_EXPIRY && isDate(r.entryDate) && r.entryDate > m ? r.entryDate : m, '');
+  if (!openD) return;
+  const old = b => { const d = b && batchDate(b); return d && d < openD ? d : ''; }, push = (m, k, v) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
+  const live = r => { const rs = shopReset(r.shop); return !(rs && r.date <= rs.cut && r.aud !== rs.id); };
+  const recOf = new Map(list.map(r => [r.id, r])), slots = new Map(), have = new Map();
+  for (const [id, parts] of plan) {
+    const r = recOf.get(id); if (!r || !live(r)) continue;
+    const k = r.shop + '|' + baseCode(r.product);
+    for (const p of parts) {
+      if (p.opening && !p.batch) push(slots, k, { r, p, left: p.qty, got: {} });
+      else if (old(p.batch)) push(have, k, { b: p.batch, date: r.date, cap: p.qty });
+    }
+  }
+  if (!slots.size) return;
+  const start = shopStartDate(), obs = new Map();
+  for (const r of list) {
+    if (r.type === 'in' || r.type === 'short' || !live(r) || (start && r.date < start)) continue;
+    const bs = r.batch ? { [r.batch]: r.quantity } : r.pref; if (!bs) continue;
+    for (const [b, q] of Object.entries(bs)) if (old(b) && Number(q) > 0) push(obs, r.shop + '|' + baseCode(r.product), { date: r.date, seq: r.seq || 0, b, q: Number(q) });
+  }
+  // 賣出的舊批號：先由門市本來就有的（盤點、其他入貨）解釋，解釋不了的才算期初現貨的
+  for (const [k, ss] of slots) {
+    ss.sort((a, b) => cmp(a.r.date, b.r.date) || a.r.seq - b.r.seq);
+    const hv = (have.get(k) || []).map(x => ({ ...x })).sort((a, b) => cmp(a.date, b.date));
+    for (const o of (obs.get(k) || []).sort((a, b) => cmp(a.date, b.date) || a.seq - b.seq)) {
+      let q = o.q;
+      for (const h of hv) { if (q <= 1e-7) break; if (h.b !== o.b || h.date > o.date || h.cap <= 1e-7) continue; const t = clampQty(Math.min(q, h.cap)); h.cap = clampQty(h.cap - t); q = clampQty(q - t); }
+      for (const s of ss) { if (q <= 1e-7) break; if (s.r.date > o.date || s.left <= 1e-7) continue; const t = clampQty(Math.min(q, s.left)); s.left = clampQty(s.left - t); s.got[o.b] = clampQty((s.got[o.b] || 0) + t); q = clampQty(q - t); }
+    }
+  }
+  // 分剩的批號：這間門市分到的最新舊批號 → 其他門市分到的 → 門市賣過的 → 總公司帳上的
+  const newest = bs => bs.filter(Boolean).sort((a, b) => cmp(old(b), old(a)) || cmp(b, a))[0] || '';
+  const gotBy = new Map(), seenBy = new Map(), hqBy = new Map();
+  for (const [k, ss] of slots) for (const s of ss) for (const b of Object.keys(s.got)) { push(gotBy, k, b); push(gotBy, k.split('|')[1], b); }
+  for (const [k, os] of obs) for (const o of os) push(seenBy, k.split('|')[1], o.b);
+  for (const l of calculateLedger().lots) if (l.expiryDate !== NO_EXPIRY && old(l.batch)) push(hqBy, baseCode(l.product), l.batch);
+  for (const [k, ss] of slots) {
+    const c = k.split('|')[1], fb = newest(gotBy.get(k) || []) || newest(gotBy.get(c) || []) || newest(seenBy.get(c) || []) || newest(hqBy.get(c) || []);
+    for (const s of ss) {
+      const parts = plan.get(s.r.id), i = parts.indexOf(s.p); if (i < 0) continue;
+      const add = Object.entries(s.got).map(([batch, qty]) => ({ batch, qty, inferred: true }));
+      if (s.left > 1e-7) { const x = fb && add.find(a => a.batch === fb); if (x) x.qty = clampQty(x.qty + s.left); else add.push(fb ? { batch: fb, qty: s.left, inferred: true } : { ...s.p, qty: s.left }); }
+      parts.splice(i, 1, ...add);
+    }
+  }
+}
 const guessLabel = p => p.batch || (p.opening ? '期初現貨' : '批號不明');
+const guessWhy = p => p.inf || p.inferred ? '（推定：期初現貨，照門市 POS 賣出的批號推算）' : '（推定：照總公司出貨扣批）';
 const shopInText = (r, plan) => { if (r.batch) return r.batch; const parts = (plan || shopBatchPlan()).get(r.id) || [{ batch: '', qty: r.quantity, unknown: true }], c = parts.filter(p => p.confirmed), g = parts.filter(p => !p.confirmed); return [...c.map(p => `${p.batch}×${fmt(p.qty)}`), ...(g.length ? ['推定 ' + g.map(p => `${guessLabel(p)}×${fmt(p.qty)}`).join('、')] : [])].join('、'); };
 const shopUnknownQ = (r, plan) => r.type !== 'in' || r.batch ? 0 : sumQ(((plan || shopBatchPlan()).get(r.id) || []).filter(p => p.unknown), p => p.qty);
 // 工廠現貨的批號（入貨時給門市選）：這個產品還有庫存、或最近 14 天出過貨的現貨批號，新的在前
@@ -2383,8 +2436,8 @@ function renderShops(today) {
     for (const l of L.lots) {
       if (!(l.left > 0) || l.date > today) continue;
       if (!byP.has(l.product)) byP.set(l.product, { product: l.product, total: 0, exps: new Map() });
-      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, total: 0, dates: new Set(), recv: {} };
-      e.total = clampQty(e.total + l.left); e.dates.add(l.date); p.exps.set(k, e); p.total = clampQty(p.total + l.left);
+      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, inf: false, total: 0, dates: new Set(), recv: {} };
+      e.total = clampQty(e.total + l.left); e.dates.add(l.date); if (l.inf) e.inf = true; p.exps.set(k, e); p.total = clampQty(p.total + l.left);
       const rst = RS.get(l.recId); if (rst) e.recv[rst.st] = clampQty((e.recv[rst.st] || 0) + l.left); // 這批貨的入庫狀態（剩下的數量）
     }
     // 入庫狀態摘要（最近 5 天的排單）：每天 待入庫／已入庫／少收／多收補記 幾個（整筆入貨的數量）
@@ -2407,7 +2460,7 @@ function renderShops(today) {
     const shown = list.map(p => ({ ...p, show: mode === 'all' ? p.exps : p.exps.filter(e => inRange(e, mode, p.product)), text: p.exps.map(e => `${e.batch} ${e.expiry}`).join(' ') })).filter(p => p.show.length);
     const rows = searchable(shown, $('shopFilter-' + id).value, ['product', 'text']).sort((a, b) => productOrder(a.product, b.product));
     const recvTxt = e => Object.keys(RECV_ST).filter(s => e.recv && e.recv[s]).map(s => `${RECV_ST[s][0]} ${fmt(e.recv[s])}`).join('、');
-    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? '（推定：照總公司出貨扣批）' : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
+    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? guessWhy(e) : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
     $('shopCount-' + id).textContent = mode === 'all' ? `目前有庫存的產品 ${list.length} 項，共 ${fmt(sumQ(list, p => p.total))} 個${waitTot ? `（其中待入庫 ${fmt(waitTot)} 個：入庫單還沒到，批號是推定、待確認）` : ''}；每個批號一個標籤，寫可販售到哪天、第幾天、剩幾天` : mode === 'wait' ? `待入庫：${shown.length} 項產品，共 ${fmt(sumQ(shown, waitOf))} 個（入口網站帶進來了、入庫單還沒到；批號是推定、待確認）` : `${modeName}：${shown.length} 項產品，共 ${fmt(sumQ(shown, p => sumQ(p.show, e => e.total)))} 個`;
     $('shopStock-' + id).innerHTML = table(['產品', mode === 'all' ? '各批號（可販售到、第幾天、剩幾天、數量；由早到晚）' : `${modeName}的批號`, '剩餘庫存#', '待入庫#', '最早到期'], rows.map(p => {
       const u = esc(getUnit(p.product)), st = sellStatus(p.product, p.exps[0].expiry, today), w = waitOf(p);
@@ -2429,19 +2482,19 @@ function renderShops(today) {
       const so = sellOf(l.product), left = dayDiff(today, l.expiry); if (left < 0) continue;
       const nDay = so.days - left; if (nDay < so.warnFrom - 1) continue;
       // 同一天、同一個產品、同一個批號一列（批號照門市確認的；沒確認的是推定，期初現貨／批號不明照寫）
-      const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, q: 0 };
-      x.q = clampQty(x.q + l.left); m.set(k, x); dayM.set(nDay, m);
+      const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, inf: false, q: 0 };
+      x.q = clampQty(x.q + l.left); if (l.inf) x.inf = true; m.set(k, x); dayM.set(nDay, m);
     }
     const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
     $('shopDaysInfo-' + id).textContent = `入貨那天算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
     $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
       const items = [...dayM.get(nDay).values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch));
-      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? '（推定：照總公司出貨扣批）' : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
+      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? guessWhy(x) : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
     }).join('')}</div>` : '<p class="who">沒有快到期的庫存</p>';
     // 紀錄：每個品號一列
     const groups = groupByProduct(recs.map(r => ({ ...r, kind: shopTypeLabel(r), btxt: r.type === 'in' ? shopInText(r, plan) : r.batch })), $('shopRecFilter-' + id).value, ['date', 'kind', 'note', 'btxt', 'expiryDate']);
     const unkN = recs.filter(r => shopUnknownQ(r, plan) > 0).length;
-    $('shopRecCount-' + id).textContent = `共 ${groups.length} 項產品、${recs.length} 筆紀錄；每個品號一列，日期新的在前（綠＝入貨、黃＝有批號不明、紅＝有缺口），「推定」＝照總公司出貨扣批推算的批號，點「明細」看每一筆或更正批號${unkN ? `；有 ${unkN} 筆入貨的批號推不出來（總公司當天這個品號的出貨不夠分）` : ''}`;
+    $('shopRecCount-' + id).textContent = `共 ${groups.length} 項產品、${recs.length} 筆紀錄；每個品號一列，日期新的在前（綠＝入貨、黃＝有批號不明、紅＝有缺口），「推定」＝照總公司出貨扣批推算的批號（期初現貨照門市 POS 賣出的批號推算），點「明細」看每一筆或更正批號${unkN ? `；有 ${unkN} 筆入貨的批號推不出來（總公司當天這個品號的出貨不夠分）` : ''}`;
     $('shopRecs-' + id).innerHTML = table(['產品', '紀錄（日期新到舊）', '入貨#', '銷售#', '報廢#', '缺口#', '明細'], groups.map(g => {
       const by = t => sumQ(g.recs.filter(r => r.type === t)), short = sumQ(g.recs, r => (L.outs.get(r.id) || {}).short || 0), more = g.recs.length > CHIP_MAX ? `<button type="button" class="pill other exp-chip linkchip" data-action="shop-detail" data-shop="${id}" data-id="${esc(g.product)}">還有 ${g.recs.length - CHIP_MAX} 筆…</button>` : '';
       return `<tr>${td(`<strong>${esc(g.product)}</strong>`)}<td class="exp-cell"><div class="exp-chips">${g.recs.slice(0, CHIP_MAX).map(r => shopChip(r, L.outs.get(r.id), plan)).join('')}${more}</div></td><td class="num">${fmt(by('in'))}</td><td class="num">${fmt(by('sale'))}</td><td class="num">${fmt(by('waste'))}</td><td class="num">${short ? badge(fmt(short), 'bad') : '—'}</td>${td(`<button type="button" class="btn small" data-action="shop-detail" data-shop="${id}" data-id="${esc(g.product)}">明細</button>`)}</tr>`;
