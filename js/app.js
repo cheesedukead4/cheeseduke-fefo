@@ -992,6 +992,7 @@ function reportKind(text) {
   for (const row of splitTable(String(text).split('\n').slice(0, 10).join('\n'))) {
     const has = re => row.some(c => re.test(c));
     if (has(/調整類別|類別名稱/) && has(/倉庫/) && has(/品號/)) return 'adj';
+    if (has(/庫存單位/) && has(/倉庫/) && has(/批號/) && has(/數量/) && !has(/單號|金額|單價|售價|客戶|會員|發票/)) return 'binv';
     if (has(/品號/) && has(/數量/) && has(/批號/)) return 'tx';
   }
   return '';
@@ -1083,6 +1084,7 @@ async function openSysImport(scope = '') {
         x.text = await readTableFile(f); x.kind = reportKind(x.text);
         if (x.kind === 'tx') { x.hq = S ? { rows: [], hasOrder: false } : parseTxDetail(x.text, ''); x.shop = parseShopPaste(x.text, SHOPS[0].id); }
         else if (x.kind === 'adj') x.adj = parseAdjDetail(x.text);
+        else if (x.kind === 'binv') x.err = '這是批號庫存表：請到「庫存盤點」頁的「門市批號校正」上傳（用來校正門市入貨的批號）';
         else x.err = '認不出是哪一種報表（要有交易明細表或調整明細表的標題列）';
       } catch (err) { x.err = err.message || String(err); }
       list.push(x);
@@ -1697,6 +1699,7 @@ function renderAudit() {
   const ss = auditSessions(), sess = auditSession(), editP = can('produce');
   $('auditListInfo').textContent = ss.length ? `共 ${ss.length} 張盤點單，點一下打開` : '還沒有盤點單，按右邊「新增盤點單」開始；也可以先下載空白盤點表（Excel）去盤，盤完新增盤點單再「匯入實盤」';
   $('auditList').innerHTML = table(['盤點日期', '時間點', '狀態', '建立人', ''], ss.map(r => `<tr${sess && r.id === sess.id ? ' class="row-on"' : ''}>${tdm(r.date)}${td(r.phase === 'start' ? '當天開始前' : '當天結束')}${td(r.status === 'done' ? badge('已完成', 'ok') : badge('盤點中', 'due'))}${td(esc(r.by || '—'))}${td(`<button type="button" class="btn small" data-action="audit-open" data-id="${esc(r.id)}">${sess && r.id === sess.id ? '目前這張' : '打開'}</button>`)}</tr>`), '還沒有盤點單');
+  renderPosFixInfo();
   const panel = $('auditSheetPanel'); panel.hidden = !sess; if (!sess) return;
   // 正在輸入實盤時先不重畫表格，離開輸入框再更新
   if ($('auditTable').contains(document.activeElement) && document.activeElement.matches('[data-aud]')) { auditDirty = true; return; }
@@ -2226,7 +2229,7 @@ function shopLedger(shop, list = data.shops, planIn = null) {
     if (r.type === 'in') {
       // 門市確認過的（填批號、按確認、點選）＋沒確認的照總公司出貨扣批推定（可能拆成好幾個批號）
       const parts = plan.get(r.id) || [{ batch: '', qty: r.quantity, unknown: true }];
-      parts.forEach((p, k) => lots.push({ id: `${r.id}#${k}`, recId: r.id, product: r.product, batch: p.batch || '', guess: !p.confirmed, opening: !!p.opening, inf: !!p.inferred, expiry: p.expiry || shopExp(r), date: r.date, qty: p.qty, left: p.qty }));
+      parts.forEach((p, k) => lots.push({ id: `${r.id}#${k}`, recId: r.id, product: r.product, batch: p.batch || '', guess: !p.confirmed, opening: !!p.opening, inf: !!p.inferred, fix: p.posfix || '', expiry: p.expiry || shopExp(r), date: r.date, qty: p.qty, left: p.qty }));
       continue;
     }
     // 門市帳起算日（第一筆入貨那天）以前的銷售／報廢／領取不扣：那時門市帳還沒開始，架上的貨沒有建檔（2026-11-23 起）
@@ -2319,8 +2322,9 @@ function shopConfirmed(r) {
 }
 const shopConfirmedQ = r => sumQ(Object.values(shopConfirmed(r)), v => v);
 let shopPlanMemo = null;
+let posFixMode = null; // 門市批號校正：null＝照存的；'off'＝不套用（重算用）；{ 門市: { date, recs } }＝預覽
 function shopBatchPlan(list = data.shops) {
-  if (list === data.shops && shopPlanMemo && shopPlanMemo.data === data) return shopPlanMemo.plan;
+  if (list === data.shops && posFixMode === null && shopPlanMemo && shopPlanMemo.data === data) return shopPlanMemo.plan;
   const pools = hqShipBatches(calculateLedger()), plan = new Map(), order = r => SHOPS.findIndex(s => s.id === r.shop);
   for (const r of list) if (r.type === 'in' && (r.aud || String(r.id).startsWith('adj-in-'))) { const parts = Object.entries(shopConfirmed(r)).map(([batch, qty]) => ({ batch, qty, confirmed: true, aud: true })), left = clampQty(r.quantity - sumQ(parts, x => x.qty)); if (left > 1e-7) parts.push({ batch: '', qty: left, unknown: true, aud: true }); plan.set(r.id, parts); }
   const ins = list.filter(r => r.type === 'in' && !r.aud && !r.xfrom && !String(r.id).startsWith('adj-in-')).sort((a, b) => cmp(shopFrom(a), shopFrom(b)) || order(a) - order(b) || a.seq - b.seq);
@@ -2356,9 +2360,10 @@ function shopBatchPlan(list = data.shops) {
     if (shipped.length === 1 && shipped[0] && shipped[0] !== '期初現貨') for (const p of parts) if (!p.confirmed && !p.unknown && p.batch === shipped[0]) { p.confirmed = true; p.auto = true; }
     plan.set(r.id, parts);
   }
+  applyPosFix(list, plan);
   inferOpeningBatches(list, plan);
   shopXferPlan(list, plan);
-  if (list === data.shops) shopPlanMemo = { data, plan };
+  if (list === data.shops && posFixMode === null) shopPlanMemo = { data, plan };
   return plan;
 }
 /* 門市之間調撥的調入（2026-12-05 起）：批號照寄出門市那筆調出實際扣到的批號（調出單上有批號＝確認，沒有＝推定），
@@ -2378,6 +2383,181 @@ function shopXferPlan(list, plan) {
     if (need > 1e-7) parts.push({ batch: '', qty: need, unknown: true });
     plan.set(r.id, parts);
   }
+}
+/* ---------- 門市批號校正：POS 批號庫存表（2026-12-06 起） ----------
+   門市入貨沒有批號的（12/01、12/02 的調整明細表還沒有批號欄，App 照總公司出貨推定），用 POS 匯出的「批號庫存表」
+   （那天閉店、三家門市都上傳完報表之後匯出）校正。每間門市每個品號：
+   POS 剩的批號＋POS 賣出／領取／耗損／調出記的批號－盤點歸零的期初－確認過的入貨（入庫單的批號、總公司那天只出一個批號、門市確認的、調入）
+   ＝推定的入貨實際是哪些批號。分回推定的入貨時：批號日期不能晚於出庫日（對得起出庫日），原本推定對的先留著，其他照舊批號先給早出庫的；
+   數量、入貨日、可販售期都不變。還沒在 POS 入庫的（排單對入庫單沒收齊）不算；配不進去的維持推定。
+   存在 settings posfix-門市（每筆入貨：[數量, 確認的量, [[批號, 數量, 種類]]]，種類 1＝照批號庫存表、0＝推定、2＝期初推定、3＝期初現貨）。
+   重新上傳會整份重算（不疊在舊的校正上）；之後入庫單有批號、確認的量變了的那筆就照入庫單，不套用 */
+const posFixStored = () => { const o = {}; for (const s of SHOPS) { const r = FEStore.get('settings', 'posfix-' + s.id); if (r && r.recs) o[s.id] = r; } return Object.keys(o).length ? o : null; };
+function applyPosFix(list, plan) {
+  if (posFixMode === 'off') return;
+  const all = posFixMode || posFixStored(); if (!all) return;
+  const byId = new Map(list.map(r => [r.id, r]));
+  for (const fx of Object.values(all)) for (const [id, v] of Object.entries(fx.recs || {})) {
+    const r = byId.get(id), cur = plan.get(id); if (!r || !cur || !Array.isArray(v) || !Array.isArray(v[2])) continue;
+    const [q, cq, es] = v, conf = cur.filter(p => p.confirmed);
+    if (Math.abs(r.quantity - q) > 1e-7 || Math.abs(sumQ(conf, p => p.qty) - cq) > 1e-7) continue;
+    plan.set(id, [...conf, ...es.map(([batch, qty, k]) => k === 1 ? { batch, qty, confirmed: true, posfix: fx.date } : k === 3 ? { batch: '', qty, opening: true } : { batch, qty, ...(k === 2 ? { inferred: true } : {}), ...(!batch ? { unknown: true } : {}) })]);
+  }
+}
+function posFixParse(text) {
+  const rows = splitTable(text); let hi = -1, col = {};
+  for (let i = 0; i < Math.min(rows.length, 8) && hi < 0; i++) {
+    const f = re => rows[i].findIndex(c => re.test(c)), code = f(/^品號/), batch = f(/^批號/), wh = f(/倉庫/), qty = f(/^數量/);
+    if (code >= 0 && batch >= 0 && wh >= 0 && qty >= 0) hi = i, col = { code, batch, wh, qty, date: f(/^日期/) };
+  }
+  if (hi < 0) throw Error('找不到批號庫存表的標題列（要有品號、批號、倉庫、數量）');
+  const pf = portalPrefixes(), out = [], whs = new Map(); let maxD = '';
+  for (const cells of rows.slice(hi + 1)) {
+    const w = clean(cells[col.wh]), sh = SHOPS.find(y => w === y.pos || w.includes(y.name)); if (!sh) continue;
+    const code = baseCode(clean(cells[col.code]).toUpperCase()); if (!code || !pf.includes(codePrefix(code))) continue;
+    const q = numCell(cells[col.qty]); if (!Number.isFinite(q) || Math.abs(q) < 1e-9) continue;
+    const d = col.date >= 0 ? parseCellDate(cells[col.date]) : ''; if (d > maxD) maxD = d;
+    whs.set(sh.id, w); out.push({ sid: sh.id, code, batch: clean(cells[col.batch]).toUpperCase(), q, d });
+  }
+  if (!out.length) throw Error(`這份表裡沒有${SHOPS.map(y => y.name).join('、')}的乳酪蛋糕類（${pf.join('、')}）`);
+  return { rows: out, whs, maxD };
+}
+function posFixCompute(P, D) {
+  const keep = posFixMode; let plan; posFixMode = 'off'; try { plan = shopBatchPlan(data.shops); } finally { posFixMode = keep; }
+  const pf = portalPrefixes(), start = shopStartDate(), shops = [];
+  const add = (o, c, b, q) => { const m = o[c] = o[c] || {}; m[b] = clampQty((m[b] || 0) + q); };
+  for (const S of SHOPS) {
+    const sid = S.id, end = {}; for (const x of P.rows) if (x.sid === sid) add(end, x.code, x.batch, x.q);
+    if (!Object.keys(end).length) continue;
+    const rs = shopReset(sid), recs = data.shops.filter(r => r.shop === sid && r.date <= D && !(rs && r.date <= rs.cut && r.aud !== rs.id));
+    // 還沒在 POS 入庫的：排單對入庫單（入庫單只算到這天）沒收齊的量，從那天那個品號的入貨扣掉（先扣推定的）
+    const picks = {}, grp = new Map(), recvs = {};
+    for (const r of recs) { if (r.type !== 'in' || r.aud || r.first || r.xfrom || String(r.id).startsWith('adj-in-')) continue; const c = baseCode(r.product), m = picks[r.date] = picks[r.date] || {}; m[c] = clampQty((m[c] || 0) + r.quantity); const k = r.date + '|' + c; grp.set(k, [...(grp.get(k) || []), r]); }
+    for (const mk of FEStore.list('settings')) if (/^sys-\d{4}-\d{2}-\d{2}$/.test(mk.id) && mk.date <= D && mk.recv && mk.recv[sid] && !(rs && mk.date <= rs.cut)) recvs[mk.date] = mk.recv[sid];
+    const need0 = recvMatch(picks, recvs).need, exq = new Map(); let unrecv = 0;
+    for (const [k, rsG] of grp) {
+      const [d, c] = k.split('|'); let u = (need0[d] && need0[d][c]) || 0; if (u <= 1e-7) continue; unrecv = clampQty(unrecv + u);
+      for (const sure of [false, true]) for (const r of [...rsG].sort((a, b) => b.seq - a.seq)) for (const p of plan.get(r.id) || []) { if (u <= 1e-7) break; if (!!p.confirmed !== sure) continue; const t = clampQty(Math.min(u, p.qty - (exq.get(p) || 0))); if (t > 1e-7) { exq.set(p, clampQty((exq.get(p) || 0) + t)); u = clampQty(u - t); } }
+    }
+    const st = {}, fin = {}, outB = {}, unk = {}, slots = {};
+    for (const r of recs) {
+      const c = baseCode(r.product); if (!pf.includes(codePrefix(c))) continue;
+      if (r.type === 'in') {
+        const parts = plan.get(r.id) || [{ batch: '', qty: r.quantity }];
+        if (r.aud || r.first) { for (const p of parts) add(st, c, p.batch || '?', p.qty); continue; }
+        const mine = !r.xfrom && !String(r.id).startsWith('adj-in-') && !parts.some(p => exq.get(p) > 1e-7) && parts.some(p => !p.confirmed);
+        for (const p of parts) { const q = clampQty(p.qty - (exq.get(p) || 0)); if (q <= 1e-7) continue; if (mine && !p.confirmed) (slots[c] = slots[c] || []).push({ r, d: shopFrom(r), b: p.batch || '', q, k: p.inferred ? 2 : !p.batch && p.opening ? 3 : 0 }); else add(fin, c, p.batch || '?', q); }
+        continue;
+      }
+      if (r.type === 'short' || (start && r.date < start)) continue; // 入庫少收＝App 自己扣的（POS 沒有入庫），上面已經當成沒入庫
+      const bs = r.batch ? { [r.batch]: r.quantity } : (r.pref || {}); let left = r.quantity;
+      for (const [b, q0] of Object.entries(bs)) { const q = clampQty(Math.min(Number(q0) || 0, left)); if (q > 1e-7) { add(outB, c, b, q); left = clampQty(left - q); } }
+      if (left > 1e-7) unk[c] = clampQty((unk[c] || 0) + left);
+    }
+    const res = { sid, name: S.name, wh: P.whs.get(sid) || S.name, scope: 0, same: 0, chg: 0, unpl: 0, sameDay: 0, unrecv, recs: {}, changes: [], unplaced: [], leftover: [], neg: [], unk: [] }, recE = new Map();
+    for (const c of Object.keys(slots).sort()) {
+      const ss = slots[c], need = {}, g = (o, b) => (o[c] && o[c][b]) || 0;
+      for (const b of new Set([...Object.keys(end[c] || {}), ...Object.keys(outB[c] || {}), ...Object.keys(st[c] || {}), ...Object.keys(fin[c] || {})])) {
+        if (!b || b === '?') continue; const n = clampQty(g(end, b) + g(outB, b) - g(st, b) - g(fin, b));
+        if (n > 1e-7) need[b] = n; else if (n < -1e-7) res.neg.push({ c, b, q: -n });
+      }
+      if (unk[c]) res.unk.push({ c, q: unk[c] });
+      const run = keepFirst => {
+        const nd = { ...need }, xs = ss.map(s => ({ s, got: [], left: s.q })), ok = (b, s) => { const bd = batchDate(b); return !!bd && bd <= s.d; };
+        const take = (x, b) => { const t = clampQty(Math.min(x.left, nd[b] || 0)); if (t <= 1e-7) return; nd[b] = clampQty(nd[b] - t); x.left = clampQty(x.left - t); const y = x.got.find(z => z[0] === b); if (y) y[1] = clampQty(y[1] + t); else x.got.push([b, t]); };
+        if (keepFirst) for (const x of xs) if (x.s.b && ok(x.s.b, x.s)) take(x, x.s.b);
+        const order = Object.keys(nd).filter(b => batchDate(b)).sort((a, b) => cmp(batchDate(a), batchDate(b)) || cmp(a, b));
+        for (const x of [...xs].sort((a, b) => cmp(a.s.d, b.s.d) || a.s.r.seq - b.s.r.seq)) for (const b of order) { if (x.left <= 1e-7) break; if (ok(b, x.s)) take(x, b); }
+        return { xs, nd, unpl: sumQ(xs, x => x.left), chg: sumQ(xs, x => sumQ(x.got.filter(z => z[0] !== x.s.b), z => z[1])) };
+      };
+      const A = run(true), B = run(false), best = B.unpl < A.unpl - 1e-7 || (Math.abs(B.unpl - A.unpl) < 1e-7 && B.chg < A.chg - 1e-7) ? B : A;
+      for (const x of best.xs) {
+        const e = recE.get(x.s.r.id) || []; recE.set(x.s.r.id, e); res.scope = clampQty(res.scope + x.s.q);
+        for (const [b, t] of x.got) {
+          e.push([b, t, 1]);
+          if (b === x.s.b) { res.same = clampQty(res.same + t); continue; }
+          const sd = batchDate(b) === x.s.d; res.chg = clampQty(res.chg + t); if (sd) res.sameDay = clampQty(res.sameDay + t);
+          res.changes.push({ d: x.s.d, product: x.s.r.product, from: x.s.b, to: b, q: t, sameDay: sd });
+        }
+        if (x.left > 1e-7) { e.push([x.s.b, x.left, x.s.k]); res.unpl = clampQty(res.unpl + x.left); res.unplaced.push({ d: x.s.d, product: x.s.r.product, b: x.s.b, q: x.left }); }
+      }
+      for (const [b, n] of Object.entries(best.nd)) if (n > 1e-7) res.leftover.push({ c, b, q: n, why: !batchDate(b) ? '批號看不出日期' : ss.some(s => batchDate(b) <= s.d) ? '可以放這個批號的入貨都已經放滿（POS 這個品號的數量兜不攏）' : '入貨的出庫日都比這個批號早' });
+    }
+    const byId = new Map(recs.map(r => [r.id, r]));
+    for (const [id, es] of recE) {
+      const r = byId.get(id), cq = sumQ((plan.get(id) || []).filter(p => p.confirmed), p => p.qty), m = new Map();
+      for (const [b, q, k] of es) { const key = b + '|' + k, o = m.get(key); if (o) o[1] = clampQty(o[1] + q); else m.set(key, [b, q, k]); }
+      res.recs[id] = [r.quantity, cq, [...m.values()]];
+    }
+    shops.push(res);
+  }
+  return shops;
+}
+// 門市帳（到 D 為止）跟批號庫存表比：同一個品號、同一個批號對得上的數量（mode 同 posFixMode）
+function posFixMatch(P, D, mode) {
+  const keep = posFixMode; let plan; posFixMode = mode; try { plan = shopBatchPlan(data.shops); } finally { posFixMode = keep; }
+  const pf = portalPrefixes(), list = data.shops.filter(r => r.date <= D), o = {};
+  for (const S of SHOPS) {
+    const end = {}; for (const x of P.rows) if (x.sid === S.id) end[x.code + '|' + x.batch] = clampQty((end[x.code + '|' + x.batch] || 0) + x.q);
+    if (!Object.keys(end).length) continue;
+    const app = {}; for (const l of shopLedger(S.id, list, plan).lots) { const c = baseCode(l.product); if (l.left > 1e-7 && pf.includes(codePrefix(c))) app[c + '|' + l.batch] = clampQty((app[c + '|' + l.batch] || 0) + l.left); }
+    let m = 0, pq = 0; for (const [k, q] of Object.entries(end)) { pq += q; m += Math.max(0, Math.min(q, app[k] || 0)); }
+    o[S.id] = { m: clampQty(m), pq: clampQty(pq), aq: clampQty(sumQ(Object.values(app), v => v)) };
+  }
+  return o;
+}
+async function openPosFix(picked) {
+  if (!can('ship')) return;
+  const file = picked || await new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = SYS_ACCEPT; i.addEventListener('change', () => res(i.files[0] || null)); i.click(); });
+  if (!file) return;
+  let P; try { P = posFixParse(await readTableFile(file)); } catch (e) { toast('讀不到這個檔案：' + (e.message || e), true, 8000); return; }
+  let D = P.maxD || addDays(TODAY(), -1), X = null;
+  const build = () => { const R = posFixCompute(P, D), cand = {}; for (const s of R) cand[s.sid] = { date: D, recs: s.recs }; X = { R, before: posFixMatch(P, D, null), after: posFixMatch(P, D, cand) }; };
+  const tn = v => `<td class="num">${fmt(v)}</td>`, pct = (m, q) => (q ? Math.round(m / q * 100) + '%' : '—');
+  const view = () => {
+    const { R, before, after } = X, warn = [];
+    for (const s of R) {
+      if (!markCovers(sysMark(D), s.sid)) warn.push(`${s.name} ${md(D)} 的調整明細表還沒匯入：入庫、領取、耗損不完整，算出來的批號可能不準`);
+      if (!data.shops.some(r => r.shop === s.sid && r.type === 'sale' && r.date === D)) warn.push(`${s.name} ${md(D)} 還沒有銷售紀錄（交易明細表還沒匯入？）`);
+    }
+    const later = data.shops.filter(r => r.date > D && R.some(s => s.sid === r.shop)).length;
+    const sum = table(['門市', 'POS 數量#', 'App 數量#', '推定的入貨#', '批號本來就對#', '要改#', '配不進去#', '當天做當天出#', '批號跟 POS 一樣（校正前 → 後）'], R.map(s => { const b = before[s.sid] || {}, a = after[s.sid] || {}; return `<tr>${td(esc(s.name))}${tn(b.pq)}${tn(b.aq)}${tn(s.scope)}${tn(s.same)}${tn(s.chg)}${tn(s.unpl)}${tn(s.sameDay)}${td(`${fmt(b.m)}（${pct(b.m, b.pq)}）→ <strong>${fmt(a.m)}（${pct(a.m, a.pq)}）</strong>`)}</tr>`; }));
+    const ch = R.flatMap(s => s.changes.map(x => ({ ...x, name: s.name }))).sort((a, b) => cmp(a.name, b.name) || cmp(a.d, b.d) || cmp(a.product, b.product));
+    const chT = table(['門市', '出庫日', '品項', '原本推定', '改成', '數量#', ''], ch.map(x => `<tr>${td(esc(x.name))}${tdm(md(x.d))}${td(esc(x.product))}${tdm(x.from ? `${x.from}（${batchMd(x.from) || '?'}）` : '批號不明')}${tdm(`${x.to}（${batchMd(x.to)}）`)}${tn(x.q)}${td(x.sameDay ? badge('當天做當天出', 'due') : '')}</tr>`), '沒有要改的批號');
+    const un = R.flatMap(s => s.unplaced.map(x => `${s.name} ${md(x.d)} ${x.product} ${x.b || '批號不明'} ×${fmt(x.q)}`));
+    const lo = R.flatMap(s => s.leftover.map(x => `${s.name} ${x.c} ${x.b}（${batchMd(x.b) || '?'}）×${fmt(x.q)}：${x.why}`));
+    const ng = R.flatMap(s => [...s.neg.map(x => `${s.name} ${x.c} ${x.b} 多出 ${fmt(x.q)}`), ...s.unk.map(x => `${s.name} ${x.c} 出庫沒記批號 ${fmt(x.q)}`)]);
+    const ur = R.filter(s => s.unrecv > 1e-7).map(s => `${s.name} ${fmt(s.unrecv)} 個`);
+    return `<p class="modal-note">「${esc(file.name)}」：${esc(R.map(s => `${s.wh}＝${s.name}`).join('、'))}。<label>閉店日期 <input id="pf-date" type="date" value="${esc(D)}" max="${esc(TODAY())}"></label>（預設照表上最後的異動日；只拿這天以前的紀錄來算${later ? `，之後的 ${fmt(later)} 筆不算` : ''}）</p>
+      ${warn.map(w => `<div class="notice warning">${esc(w)}</div>`).join('')}
+      <p class="modal-note">只改 App <strong>推定</strong>的門市入貨批號（入庫單、門市確認過的不動）：批號日期<strong>不會晚於出庫日</strong>，原本推定對的留著，其他照舊批號先給早出庫的入貨。<strong>數量、入貨日、可販售期都不變</strong>（可販售期照出庫日算）。${ur.length ? `還沒在 POS 入庫的（${esc(ur.join('、'))}）不算。` : ''}</p>
+      <div class="table-scroll">${sum}</div>
+      <p class="modal-note"><strong>要改的批號（${fmt(sumQ(ch, x => x.q))} 個）</strong></p><div class="table-scroll">${chT}</div>
+      ${ch.some(x => x.sameDay) ? '<p class="modal-note">「當天做當天出」＝批號日期跟出庫日同一天（半成品直接出貨會用當天的批號）。如果那天不可能當天出，代表 POS 的批號可能有誤，可以先不要確認。</p>' : ''}
+      ${un.length ? `<p class="modal-note"><strong>配不進去、維持推定</strong>（POS 的批號兜不攏）：${esc(un.join('、'))}</p>` : ''}
+      ${lo.length ? `<p class="modal-note"><strong>POS 有、但找不到入貨可以放的批號</strong>：${esc(lo.join('、'))}</p>` : ''}
+      ${ng.length ? `<p class="modal-note"><strong>POS 自己兜不攏的</strong>（不影響校正，供參考）：${esc(ng.join('、'))}</p>` : ''}`;
+  };
+  build();
+  const pr = modal({ title: '門市批號校正：預覽', ok: '確認校正', wide: true, html: `<div id="pf-body">${view()}</div><p class="modal-error" hidden></p>`,
+    collect: () => { if (!X.R.some(s => Object.keys(s.recs).length)) throw Error('沒有可以校正的入貨'); return X; } });
+  const body = $('modalBody'); body.addEventListener('change', e => { if (e.target.id !== 'pf-date' || !isDate(e.target.value) || e.target.value === D) return; D = e.target.value; build(); body.querySelector('#pf-body').innerHTML = view(); });
+  const res = await pr; if (!res) return;
+  const at = Date.now(), who = myName(), chg = sumQ(res.R, s => s.chg);
+  act(() => { FEStore.saveMany('settings', res.R.map(s => ({ id: 'posfix-' + s.sid, date: D, at, by: who, file: file.name, n: Object.keys(s.recs).length, scope: s.scope, chg: s.chg, sameDay: s.sameDay, unpl: s.unpl, recs: s.recs }))); toast(`門市批號已照 ${md(D)} 閉店的 POS 批號庫存表校正：改了 ${fmt(chg)} 個批號（${res.R.map(s => `${s.name} ${fmt(s.chg)}`).join('、')}）`, false, 8000); });
+}
+async function undoPosFix() {
+  const st = posFixStored(); if (!st || !can('ship')) return;
+  const ok = await modal({ title: '取消門市批號校正', html: '<p>取消後，門市入貨的批號回到 App 推定的（照總公司出貨推定、期初現貨照門市賣出的批號推定）。批號庫存表可以再上傳一次重新校正。</p>', ok: '取消校正', danger: true });
+  if (!ok) return;
+  act(() => { FEStore.removeMany('settings', Object.keys(st).map(sid => 'posfix-' + sid)); toast('已取消門市批號校正'); });
+}
+function renderPosFixInfo() {
+  const el = $('posFixInfo'); if (!el) return;
+  const st = posFixStored(), u = $('posFixUndo'); if (u) u.hidden = !st;
+  if (!st) { el.textContent = '門市入貨沒有批號的（App 推定的），可以上傳 POS 匯出的「批號庫存表」照實際批號校正：數量和可販售期不變，批號日期不會晚於出庫日。請在那天三家門市都上傳完報表之後匯出。'; return; }
+  const xs = Object.entries(st), ds = [...new Set(xs.map(([, x]) => x.date))].sort();
+  el.textContent = `已照 ${ds.map(md).join('、')} 閉店的 POS 批號庫存表校正：${xs.map(([sid, x]) => `${shopName(sid)} 改 ${fmt(x.chg)} 個`).join('、')}（${xs[0][1].by || '—'}）。之後入庫單有批號的照入庫單；重新上傳會整份重算。`;
 }
 /* 期初現貨的推定批號（2026-12-05 起）：總公司 11/30 盤點有一批沒有出產日（入口網站只追到 11/27、11/30），記成「期初現貨」先寄門市，
    門市 12/01 起的入貨就推成期初現貨、看不到批號。門市 POS 賣出（交易明細表的批號）、調整明細表報廢／領取的批號裡，
@@ -2514,8 +2694,8 @@ function renderShops(today) {
     for (const l of L.lots) {
       if (!(l.left > 0) || l.date > today) continue;
       if (!byP.has(l.product)) byP.set(l.product, { product: l.product, total: 0, exps: new Map() });
-      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, inf: false, total: 0, dates: new Set(), recv: {} };
-      e.total = clampQty(e.total + l.left); e.dates.add(l.date); if (l.inf) e.inf = true; p.exps.set(k, e); p.total = clampQty(p.total + l.left);
+      const p = byP.get(l.product), k = l.batch + '|' + l.expiry + '|' + (l.guess ? 1 : 0) + (l.opening ? 'o' : ''), e = p.exps.get(k) || { batch: l.batch, expiry: l.expiry, guess: l.guess, opening: l.opening, inf: false, fix: '', total: 0, dates: new Set(), recv: {} };
+      e.total = clampQty(e.total + l.left); e.dates.add(l.date); if (l.inf) e.inf = true; if (l.fix) e.fix = l.fix; p.exps.set(k, e); p.total = clampQty(p.total + l.left);
       const rst = RS.get(l.recId); if (rst) e.recv[rst.st] = clampQty((e.recv[rst.st] || 0) + l.left); // 這批貨的入庫狀態（剩下的數量）
     }
     // 入庫狀態摘要（最近 5 天的排單）：每天 待入庫／已入庫／少收／多收補記 幾個（整筆入貨的數量）
@@ -2538,7 +2718,7 @@ function renderShops(today) {
     const shown = list.map(p => ({ ...p, show: mode === 'all' ? p.exps : p.exps.filter(e => inRange(e, mode, p.product)), text: p.exps.map(e => `${e.batch} ${e.expiry}`).join(' ') })).filter(p => p.show.length);
     const rows = searchable(shown, $('shopFilter-' + id).value, ['product', 'text']).sort((a, b) => productOrder(a.product, b.product));
     const recvTxt = e => Object.keys(RECV_ST).filter(s => e.recv && e.recv[s]).map(s => `${RECV_ST[s][0]} ${fmt(e.recv[s])}`).join('、');
-    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? guessWhy(e) : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
+    const chip = (e, u, product) => { const st = sellStatus(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? guessWhy(e) : ''}${e.fix ? `（照 ${md(e.fix)} 閉店的 POS 批號庫存表校正）` : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
     $('shopCount-' + id).textContent = mode === 'all' ? `目前有庫存的產品 ${list.length} 項，共 ${fmt(sumQ(list, p => p.total))} 個${waitTot ? `（其中待入庫 ${fmt(waitTot)} 個：入庫單還沒到，批號是推定、待確認）` : ''}；每個批號一個標籤，寫可販售到哪天、第幾天、剩幾天` : mode === 'wait' ? `待入庫：${shown.length} 項產品，共 ${fmt(sumQ(shown, waitOf))} 個（入口網站帶進來了、入庫單還沒到；批號是推定、待確認）` : `${modeName}：${shown.length} 項產品，共 ${fmt(sumQ(shown, p => sumQ(p.show, e => e.total)))} 個`;
     $('shopStock-' + id).innerHTML = table(['產品', mode === 'all' ? '各批號（可販售到、第幾天、剩幾天、數量；由早到晚）' : `${modeName}的批號`, '剩餘庫存#', '待入庫#', '最早到期'], rows.map(p => {
       const u = esc(getUnit(p.product)), st = sellStatus(p.product, p.exps[0].expiry, today), w = waitOf(p);
@@ -2560,14 +2740,14 @@ function renderShops(today) {
       const so = sellOf(l.product), left = dayDiff(today, l.expiry); if (left < 0) continue;
       const nDay = so.days - left; if (nDay < so.warnFrom - 1) continue;
       // 同一天、同一個產品、同一個批號一列（批號照門市確認的；沒確認的是推定，期初現貨／批號不明照寫）
-      const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, inf: false, q: 0 };
-      x.q = clampQty(x.q + l.left); if (l.inf) x.inf = true; m.set(k, x); dayM.set(nDay, m);
+      const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, inf: false, fix: '', q: 0 };
+      x.q = clampQty(x.q + l.left); if (l.inf) x.inf = true; if (l.fix) x.fix = l.fix; m.set(k, x); dayM.set(nDay, m);
     }
     const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
     $('shopDaysInfo-' + id).textContent = `入貨那天算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
     $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
       const items = [...dayM.get(nDay).values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch));
-      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? guessWhy(x) : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
+      return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? guessWhy(x) : ''}${x.fix ? `（照 ${md(x.fix)} 閉店的 POS 批號庫存表校正）` : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
     }).join('')}</div>` : '<p class="who">沒有快到期的庫存</p>';
     // 紀錄：每個品號一列
     const groups = groupByProduct(recs.map(r => ({ ...r, kind: shopTypeLabel(r), btxt: r.type === 'in' ? shopInText(r, plan) : r.batch })), $('shopRecFilter-' + id).value, ['date', 'kind', 'note', 'btxt', 'expiryDate']);
@@ -3785,6 +3965,8 @@ async function handleAction(el) {
   if (a === 'audit-xlsx-blank') return auditXlsxDownload(true);
   if (a === 'audit-import') return auditXlsxImport();
   if (a === 'audit-api') return auditApiImport();
+  if (a === 'posfix') return openPosFix();
+  if (a === 'posfix-undo') return undoPosFix();
   if (a === 'portal-api-sync') return portalApiSync();
   if (a === 'pick-sync') { portalAutoErrShown = false; toast('正在從入口網站重新同步…'); return portalApiSync({ quiet: true }).then(ok => { if (ok) toast('已重新同步今天的出庫、宅配需求'); scheduleRender(); }); }
   if (a === 'pick-print') return pickPrint();
