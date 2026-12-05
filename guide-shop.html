@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>門市庫存操作指南</title>
+<style>
+/* 起士公爵品牌色（CLAUDE.md）＋App 標籤的顏色（css/app.css） */
+:root{
+  --cd-green:#0F3F25;--cd-gold:#C9A050;--cd-green-dark:#132D1C;--cd-green-mid:#4A7C59;--cd-gold-deep:#9B7738;--cd-gold-light:#E8C97A;--cd-bg:#F5EDD8;--cd-text:#1E160E;
+  --surface:#FFFCF4;--line:#E3D6B8;--muted:#5C5240;
+  --ok-bg:#E6F0E1;--ok-fg:#2F6B3E;--warn-bg:#FCF1DC;--warn-fg:#8A5A12;--crit-bg:#FBE5D6;--crit-fg:#A24B17;--bad-bg:#FBEAE7;--bad-fg:#AF3A30;
+  --cd-font-heading:"Noto Serif TC","Songti TC",serif;--cd-font-body:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cd-bg);color:var(--cd-text);font-family:var(--cd-font-body);font-size:15px;line-height:1.75}
+header{background:var(--cd-green);color:var(--cd-bg);padding:20px max(16px, calc((100% - 828px) / 2)) 18px;border-bottom:4px solid var(--cd-gold)}
+header .kicker{font-size:12px;letter-spacing:.12em;color:var(--cd-gold)}
+header h1{font-family:var(--cd-font-heading);font-size:24px;margin:4px 0 6px}
+header p{margin:0;font-size:14px;max-width:760px}
+main{max-width:860px;margin:0 auto;padding:12px 16px 48px}
+nav.toc{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:16px 0}
+nav.toc strong{color:var(--cd-green)}
+nav.toc ol{margin:6px 0 0;padding-left:1.4em}
+nav.toc a{color:var(--cd-green)}
+section{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0}
+h2{font-family:var(--cd-font-heading);color:var(--cd-green);font-size:20px;margin:0 0 8px}
+h3{color:var(--cd-green);font-size:16px;margin:16px 0 6px}
+p{margin:6px 0}
+figure{margin:12px 0}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px;background:#fff}
+figcaption{font-size:13px;color:var(--muted);margin-top:6px}
+figure a{display:block}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0}
+th,td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
+th{color:var(--cd-green);font-weight:700;white-space:nowrap}
+.pill{font-size:12px;border-radius:6px;padding:3px 8px;font-weight:700;display:inline-block;white-space:nowrap}
+.pill.ok{background:var(--ok-bg);color:var(--ok-fg)}
+.pill.wrap{white-space:normal;line-height:1.9}
+.pill.due{background:var(--warn-bg);color:var(--warn-fg)}
+.pill.critical{background:var(--crit-bg);color:var(--crit-fg)}
+.pill.bad{background:var(--bad-bg);color:var(--bad-fg)}
+.tag{display:inline-block;padding:0 5px;border-radius:4px;font-size:11px;line-height:1.6;font-weight:700}
+.tag.guess{border:1px dashed currentColor;color:var(--ok-fg)}
+.tag.wait{background:var(--warn-bg);color:var(--warn-fg);border:1px solid currentColor}
+.tag.short{background:var(--crit-bg);color:var(--crit-fg);border:1px solid currentColor}
+.mono{font-family:ui-monospace,Consolas,monospace}
+ol.steps{padding-left:1.4em}
+ol.steps li{margin:6px 0}
+.note{background:#F1F5EC;border-left:4px solid var(--cd-green-mid);padding:8px 12px;border-radius:6px;margin:10px 0}
+.back{display:inline-block;margin-top:8px;color:var(--cd-gold-light)}
+dl{margin:0}
+dt{font-weight:700;color:var(--cd-green);margin-top:12px}
+dd{margin:2px 0 0}
+@media print{header{background:#fff;color:var(--cd-text)}header .kicker{color:var(--cd-gold-deep)}.back{display:none}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+  <div class="kicker">CHEESE DUKE · 門市</div>
+  <h1>門市庫存操作指南</h1>
+  <p>這一頁教你看懂門市庫存畫面：店裡有哪些貨、哪一批快到期、哪些貨還在路上。門市不用輸入任何東西，資料由總公司統一上傳、每 30 分鐘自動更新。</p>
+  <a class="back" href="./">← 回到庫存效期 App</a>
+</header>
+<main>
+<nav class="toc"><strong>目錄</strong>
+  <ol>
+    <li><a href="#open">打開自己門市的頁面</a></li>
+    <li><a href="#status">上方說明：入庫狀態、可販售期</a></li>
+    <li><a href="#kpi">摘要卡片</a></li>
+    <li><a href="#days">快到期（依第幾天）</a></li>
+    <li><a href="#table">門市庫存（依批號）：標籤怎麼看</a></li>
+    <li><a href="#filter">篩選和搜尋</a></li>
+    <li><a href="#daily">每天怎麼用</a></li>
+    <li><a href="#faq">常見問題</a></li>
+  </ol>
+</nav>
+
+<section id="open">
+  <h2>1. 打開自己門市的頁面</h2>
+  <p>選單的「門市庫存」底下有 <strong>A11 門市、京站門市、東橋門市</strong>，點自己的門市就好。電腦的選單在左邊，手機在最上面，可以左右滑。</p>
+  <figure><a href="guide/shop-1-top.jpg" target="_blank" rel="noopener" title="點一下看大圖"><img src="guide/shop-1-top.jpg" alt="京站門市庫存頁的最上面：頁面標題和說明" loading="lazy"></a><figcaption>圖 1：京站門市庫存頁的最上面（畫面是示範資料）</figcaption></figure>
+</section>
+
+<section id="status">
+  <h2>2. 上方說明：入庫狀態、可販售期</h2>
+  <figure><a href="guide/shop-2-status.jpg" target="_blank" rel="noopener" title="點一下看大圖"><img src="guide/shop-2-status.jpg" alt="入庫狀態、可販售期說明和四張摘要卡片" loading="lazy"></a><figcaption>圖 2：入庫狀態、可販售期和摘要卡片</figcaption></figure>
+  <h3>入庫狀態</h3>
+  <p>總公司寄出的貨，會跟門市在 POS 做的「入庫」比對，最近 5 天每天的狀態寫在這一行。</p>
+  <table>
+    <thead><tr><th>顯示</th><th>意思</th><th>門市要做什麼</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill due">待入庫</span></td><td>總公司已經寄出，入庫單還沒對到。通常是今天、昨天寄的貨。</td><td>不用處理。貨到了照平常在 POS 入庫，總公司隔天上傳後就會變成「已入庫」。</td></tr>
+      <tr><td><span class="pill ok">已入庫</span></td><td>入庫單對到了，數量沒問題。</td><td>不用處理。</td></tr>
+      <tr><td><span class="pill bad">少收</span></td><td>寄出後 3 天的入庫單都到了，數量還是比寄出的少。</td><td>確認是不是漏入庫，或貨真的少了，通知總公司。</td></tr>
+      <tr><td><span class="pill" style="background:#EFEBE2;color:#5C5240">多收補記</span></td><td>入庫單比寄出的多，App 照入庫單補記了。</td><td>不用處理；有疑問再通知總公司。</td></tr>
+    </tbody>
+  </table>
+  <h3>可販售期</h3>
+  <p><strong>入貨那天算第 1 天</strong>，跟盒子上工廠的製作日期無關。</p>
+  <table>
+    <thead><tr><th>類別</th><th>可以賣幾天</th><th>第幾天起提醒（快到期）</th></tr></thead>
+    <tbody>
+      <tr><td>蛋糕類</td><td>15 天</td><td>第 11 天</td></tr>
+      <tr><td>生巧克力</td><td>10 天</td><td>第 7 天</td></tr>
+    </tbody>
+  </table>
+  <p>過了可販售期就<strong>不能賣</strong>，只能報廢。</p>
+</section>
+
+<section id="kpi">
+  <h2>3. 摘要卡片</h2>
+  <table>
+    <thead><tr><th>卡片</th><th>意思</th></tr></thead>
+    <tbody>
+      <tr><td>目前庫存</td><td>店裡現在有幾個、幾項產品、幾個批號；「其中待入庫」是還在路上、入庫單還沒到的數量。</td></tr>
+      <tr><td>今日入貨／銷售</td><td>今天記到的入貨和銷售。銷售是總公司隔天早上上傳的，所以今天賣的通常要明天才看得到。</td></tr>
+      <tr><td>快到期</td><td>有幾項產品進入提醒期（蛋糕第 11 天起、生巧第 7 天起），要優先賣。</td></tr>
+      <tr><td>已過期</td><td>有幾項產品已經過了可販售期，要下架報廢。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="days">
+  <h2>4. 快到期（依第幾天）</h2>
+  <p>跟營運日誌的「即期商品」一樣：<strong>一天一欄，最急的在最左邊</strong>。每一列是一個產品的一個批號：品名、批號、數量。</p>
+  <figure><a href="guide/shop-3-days.jpg" target="_blank" rel="noopener" title="點一下看大圖"><img src="guide/shop-3-days.jpg" alt="快到期依第幾天：第 15 天、第 12 天、第 11 天、第 10 天、第 8 天各一欄" loading="lazy"></a><figcaption>圖 3：快到期（依第幾天）。第 15 天的 6原 2 個是「最後一天」，今天要賣完；第 10 天的生巧也是最後一天（生巧只能賣 10 天）</figcaption></figure>
+  <table>
+    <thead><tr><th>顯示</th><th>意思</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill critical">紅色數字</span></td><td>已經快到期（蛋糕第 11 天起、生巧第 7 天起），優先賣。</td></tr>
+      <tr><td><span class="pill due">黃色數字</span></td><td>明天就快到期（蛋糕第 10 天、生巧第 6 天），先留意。</td></tr>
+      <tr><td><span class="pill critical">2・最後一天</span></td><td>今天是最後一天，今天賣不完明天就過期。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="table">
+  <h2>5. 門市庫存（依批號）：標籤怎麼看</h2>
+  <p>每個產品一列，每個批號一個標籤，從最早到期排到最晚。右邊三欄是這個產品的<strong>剩餘庫存</strong>、<strong>待入庫</strong>數量和<strong>最早到期</strong>的那一批。</p>
+  <figure><a href="guide/shop-4-table.jpg" target="_blank" rel="noopener" title="點一下看大圖"><img src="guide/shop-4-table.jpg" alt="門市庫存依批號的表格，有推定、待入庫、少收等標籤" loading="lazy"></a><figcaption>圖 4：門市庫存（依批號）。表格比畫面寬時可以左右滑</figcaption></figure>
+  <h3>一個標籤怎麼讀</h3>
+  <p><span class="pill ok wrap"><span class="mono">CKAS0U01</span> <span class="tag guess">推定</span> <span class="tag wait">待入庫</span>・可販售到 12-18（第 2 天・剩 13 天）・10 個</span></p>
+  <p>＝ 批號 CKAS0U01（批號是推算的）、入庫單還沒到；這批可以賣到 12/18，今天是第 2 天、還剩 13 天，有 10 個。</p>
+  <h3>顏色和小標籤</h3>
+  <table>
+    <thead><tr><th>顯示</th><th>意思</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill ok">綠色標籤</span></td><td>還在可販售期，正常。</td></tr>
+      <tr><td><span class="pill critical">橘紅色標籤</span></td><td>快到期（蛋糕第 11 天起、生巧第 7 天起），或今天最後一天。</td></tr>
+      <tr><td><span class="pill bad">粉紅色標籤</span></td><td>已過期，不能賣，要報廢。</td></tr>
+      <tr><td><span class="tag guess">推定</span></td><td>批號是照總公司當天寄出的批號推算的，不一定跟盒子上一樣；數量和可販售期不受影響。</td></tr>
+      <tr><td><span class="tag wait">待入庫</span></td><td>這批貨的入庫單還沒到（見第 2 節）。</td></tr>
+      <tr><td><span class="tag short">少收</span></td><td>入庫單比寄出的少（見第 2 節）。</td></tr>
+      <tr><td>期初現貨</td><td>總公司寄出的是 11/30 盤點時沒有製作日的貨，所以沒有批號。可販售期一樣從入貨日算。</td></tr>
+      <tr><td>批號不明</td><td>推算不出是哪個批號；數量和可販售期還是對的。</td></tr>
+    </tbody>
+  </table>
+  <h3>批號怎麼看</h3>
+  <p>批號 8 碼，例如 <span class="mono">CKAS0U01</span>：第 1、2、7、8 碼是品號（CK-01），第 3 碼是月（A＝11 月、B＝12 月），第 4 碼是年（S＝2026），第 5、6 碼是日（0U＝30 日）。也就是 2026/11/30 做的 6吋原味。門市的可販售期<strong>從入貨日算</strong>，跟批號的日期無關。</p>
+</section>
+
+<section id="filter">
+  <h2>6. 篩選和搜尋</h2>
+  <p>表格右上角的按鈕可以只看某一種貨，紅色數字是幾項產品：</p>
+  <table>
+    <tbody>
+      <tr><th>全部</th><td>所有批號。</td></tr>
+      <tr><th>快到期</th><td>只看進入提醒期的批號。</td></tr>
+      <tr><th>已過期</th><td>只看過期、要報廢的批號。</td></tr>
+      <tr><th>待入庫</th><td>只看還在等入庫單的批號。</td></tr>
+    </tbody>
+  </table>
+  <figure><a href="guide/shop-5-wait.jpg" target="_blank" rel="noopener" title="點一下看大圖"><img src="guide/shop-5-wait.jpg" alt="按下待入庫後，只列出還在等入庫單的批號" loading="lazy"></a><figcaption>圖 5：按「待入庫」後，只列出還沒對到入庫單的貨</figcaption></figure>
+  <p>下面的搜尋框可以打<strong>品名或批號</strong>（例如「生巧」、「CKAS0U01」）快速找。</p>
+</section>
+
+<section id="daily">
+  <h2>7. 每天怎麼用</h2>
+  <ol class="steps">
+    <li>開店後打開自己門市的頁面。</li>
+    <li>先看「<strong>快到期（依第幾天）</strong>」：最左邊的最急，標「最後一天」的今天要賣完。</li>
+    <li>摘要卡片「<strong>已過期</strong>」不是 0 的話，按表格的「已過期」找出是哪一批，照門市規定下架報廢。</li>
+    <li>「<strong>待入庫</strong>」不用處理：貨到了照平常在 POS 入庫，總公司隔天上傳後就會變成已入庫。</li>
+    <li>看到「<strong>少收</strong>」，或畫面上的數量跟架上差很多，通知總公司。</li>
+  </ol>
+  <div class="note">門市不用在 App 裡輸入入貨、銷售：銷售、領取、入庫都照 POS，由總公司每天早上統一上傳前一天的交易明細表和調整明細表。</div>
+</section>
+
+<section id="faq">
+  <h2>8. 常見問題</h2>
+  <dl>
+    <dt>貨還沒到，為什麼已經算進庫存？</dt>
+    <dd>入貨日是總公司寄出的那天，先算進來門市才賣得出去；等入庫單到了再核對，所以會先顯示「待入庫」。</dd>
+    <dt>今天賣掉的，為什麼畫面還沒扣？</dt>
+    <dd>銷售是總公司隔天早上上傳前一天的交易明細表才扣，所以今天賣的明天才看得到。</dd>
+    <dt>數字多久更新一次？</dt>
+    <dd>總公司寄門市的貨每 30 分鐘自動更新；銷售、入庫每天早上更新一次。App 有新版時也會自己重新整理。</dd>
+    <dt>可販售到的日期跟盒子上的有效日期不一樣？</dt>
+    <dd>門市的可販售期從入貨日算（蛋糕 15 天、生巧 10 天），跟工廠的有效日期是兩回事，門市照畫面上的可販售期賣。</dd>
+    <dt>批號為什麼寫「推定」？</dt>
+    <dd>總公司那天寄出不只一個批號，App 照先到期先出推算分給門市的是哪一批。數量、可販售期都不受影響。</dd>
+  </dl>
+</section>
+</main>
+</body>
+</html>

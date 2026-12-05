@@ -2190,7 +2190,7 @@ function shopSectionHtml(s) {
     <div class="panel"><div class="panel-head"><div><h2>${n}門市入貨／銷售／報廢紀錄</h2><p id="shopRecCount-${id}"></p></div><div class="toolbar"><input id="shopRecFilter-${id}" class="search" type="search" placeholder="搜尋日期／產品／批號／備註" aria-label="搜尋${n}門市紀錄"><button type="button" class="btn small" data-action="csv-shop" title="三間門市的紀錄一起匯出">匯出 CSV</button></div></div><div id="shopRecs-${id}" class="table-scroll"></div></div>
     </div>
     <div class="shop-pane" data-pane="stock">
-    <div class="notice">門市的銷售、領取、入庫照總公司<strong>統一上傳</strong>的交易明細表、調整明細表記帳（總公司的出貨批號也一起更新）。<button type="button" class="btn small need-ship" data-action="sys-import">匯入系統報表</button></div>
+    <div class="notice">門市的銷售、領取、入庫照總公司<strong>統一上傳</strong>的交易明細表、調整明細表記帳（總公司的出貨批號也一起更新）。<button type="button" class="btn small need-ship" data-action="sys-import">匯入系統報表</button> <a class="btn small primary" href="guide-shop.html" target="_blank" rel="noopener" title="這一頁每個顯示代表什麼、每天怎麼用（有截圖）">操作指南</a></div>
     <div class="notice" id="shopRecvInfo-${id}" hidden></div>
     <div class="notice"><span id="shopRule-${id}"></span> <button type="button" class="btn small need-setting" data-action="shop-rule">修改可販售期</button></div>
     <div id="shopKpi-${id}" class="grid-kpi"></div>
