@@ -219,7 +219,7 @@ const baseCode = name => productCodeOf(name).split('|')[0];
 // 出貨時這一批的批號：現貨用那批的批號；直接從半成品出的貨用出貨當天的批號；期初現貨沒有批號
 const lotBatchOn = (l, day) => l.expiryDate === NO_EXPIRY ? '' : (l.batch && l.batch !== '—' ? l.batch : makeBatch(l.product, day));
 /* 可販售期（只用在門市）：蛋糕類（CL 以外）可販售 15 天、第 11 天起提醒；生巧克力（CL 開頭）可販售 10 天、第 7 天起提醒
-   （「可販售期」設定可改，存在 settings 'sell'）。門市入貨那天算第 1 天，最後可販售日＝入貨日＋可販售天數－1。
+   （「可販售期」設定可改，存在 settings 'sell'）。門市出庫日（＝排單日，也就是門市入貨紀錄的日期）算第 1 天，最後可販售日＝出庫日＋可販售天數－1。
    總公司只看半成品與現貨的有效日期（製作日期＋保存天數；現貨的製作日期＝轉現貨那天），不套可販售期。 */
 const SELL_DEFAULT = { cake: { days: 15, warnFrom: 11 }, choc: { days: 10, warnFrom: 7 } };
 const SELL_NAMES = { cake: '蛋糕類', choc: '生巧克力' };
@@ -423,7 +423,7 @@ VIEWS.picklist = ['今日揀貨單', '今天出庫（寄門市）和宅配要拿
 VIEWS.adjust = ['半成品／現貨增減', '總公司半成品與現貨的增加、減少（入口網站帶入或手動登錄），庫存、轉現貨與出貨扣批跟著重算。'];
 VIEWS.audit = ['庫存盤點', '照批次庫存與有效日期盤點，對齊帳上與實際的批號、效期。'];
 VIEWS.batchrule = ['批號產生', '依批號規則，每天生產的自動帶入批號與有效日期。'];
-for (const x of SHOPS) VIEWS['shop-' + x.id] = [`${x.name}門市庫存`, `${x.name}門市的入貨批號、銷售、報廢與到期日（入貨日起算），先到期先出。`];
+for (const x of SHOPS) VIEWS['shop-' + x.id] = [`${x.name}門市庫存`, `${x.name}門市的入貨批號、銷售、報廢與到期日（出庫日起算），先到期先出。`];
 function showView(view) {
   if (!VIEWS[view] || (view === 'users' && !isAdmin()) || (view === 'portal' && window.FEAuth && FEAuth.user() && !canPortal())) { view = 'dashboard'; if (location.hash && location.hash !== '#dashboard') try { history.replaceState(null, '', '#dashboard'); } catch (e) {} }
   const changed = currentView !== view; currentView = view;
@@ -1401,7 +1401,7 @@ function renderProducts(products) {
 }
 function renderSettings() {
   for (const [id, v] of [['semiWarn', data.settings.semiWarn], ['defaultShelf', data.settings.defaultShelf], ['stockDays', data.settings.stockDays], ['stockWarn', data.settings.stockWarn]]) { const el = $(id); if (document.activeElement !== el) el.value = v; }
-  { const r = sellRule(); $('sellRuleText').textContent = `蛋糕類 ${r.cake.days} 天、第 ${r.cake.warnFrom} 天起提醒；生巧克力（CL 開頭）${r.choc.days} 天、第 ${r.choc.warnFrom} 天起提醒。只用在門市，入貨那天算第 1 天；總公司照半成品、現貨的有效日期。`; }
+  { const r = sellRule(); $('sellRuleText').textContent = `蛋糕類 ${r.cake.days} 天、第 ${r.cake.warnFrom} 天起提醒；生巧克力（CL 開頭）${r.choc.days} 天、第 ${r.choc.warnFrom} 天起提醒。只用在門市，出庫日算第 1 天；總公司照半成品、現貨的有效日期。`; }
   const rows = searchable(byProductName(data.products), $('settingFilter').value, ['name']);
   $('productSettingsTable').innerHTML = table(['產品', '單位', '保存天數#', '低庫存警戒量#', ...(can('setting') ? ['操作'] : [])], rows.map(p => `<tr>${td(`<strong>${esc(p.name)}</strong>`)}${td(esc(p.unit))}<td class="num">${fmt(p.shelfDays)} 天</td><td class="num">${p.lowStock ? fmt(p.lowStock) : '—'}</td>${can('setting') ? td(`<button type="button" class="btn small" data-action="edit-product" data-id="${esc(p.id)}">修改設定</button>`) : ''}</tr>`), '新增期初庫存或生產資料後，產品會自動顯示在這裡');
 }
@@ -2171,7 +2171,7 @@ const shopTypeLabel = r => r.type === 'in' && r.xfrom ? `調入（${shopName(r.x
 const shopMode = Object.fromEntries(SHOPS.map(s => [s.id, 'all']));
 const shopName = id => (SHOPS.find(s => s.id === id) || {}).name || id;
 // 門市的可販售天數與提醒日存在 settings 'sell'（見 sellRule）；舊的 settings 'shop' 已不用
-// 門市：入貨那天算第 1 天，最後可販售日＝入貨日＋可販售天數－1（依產品類別；規則改了，已入貨的也跟著重算）
+// 門市：出庫日（＝排單日＝入貨紀錄的日期）算第 1 天，最後可販售日＝出庫日＋可販售天數－1（依產品類別；規則改了，已入貨的也跟著重算）
 const shopExpiryFor = (product, date) => sellEnd(product, date);
 // sellFrom＝可販售期的第 1 天（盤盈的入貨：照原本那批貨的入貨日，或保守用批號的製造日期）；沒有就是入貨日
 const shopExp = r => shopExpiryFor(r.product, r.sellFrom || r.date);
@@ -2695,7 +2695,7 @@ function renderShops(today) {
     const id = s.id, L = shopLedger(id), mode = shopMode[id], plan = shopBatchPlan();
     renderReceive(id, plan);
     try { renderShopAudit(id); } catch (e) { console.error('門市盤點', e); }
-    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>入貨那天算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。入貨日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
+    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>出庫日算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。出庫日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
     // 庫存：每個品號一列，每個「批號＋到期日」一個標籤（只算今天以前入貨的）
     const byP = new Map(), RS = shopRecvStatus(id);
     for (const l of L.lots) {
@@ -2740,7 +2740,7 @@ function renderShops(today) {
       ['已過期', `${nExp} 項`, nExp ? '請報廢下架' : '沒有', nExp ? 'bad' : ''],
     ].map(([l, v, d, c]) => `<article class="kpi ${c}"><div class="kpi-label">${esc(l)}</div><div class="kpi-value" style="font-size:20px">${esc(v)}</div><div class="kpi-desc">${esc(d)}</div></article>`).join('');
     // 快到期依第幾天（跟營運日誌的「即期商品」一樣分欄：第 15 天、第 14 天…，最急的在左邊）：
-    // 入貨那天算第 1 天；從提醒日的前一天起列出（蛋糕第 10 天起、生巧第 6 天起），過期的不列（在「已過期」）
+    // 出庫日算第 1 天；從提醒日的前一天起列出（蛋糕第 10 天起、生巧第 6 天起），過期的不列（在「已過期」）
     const dayM = new Map();
     for (const l of L.lots) {
       if (!(l.left > 0) || l.date > today) continue;
@@ -2751,7 +2751,7 @@ function renderShops(today) {
       x.q = clampQty(x.q + l.left); if (l.inf) x.inf = true; if (l.fix) x.fix = l.fix; m.set(k, x); dayM.set(nDay, m);
     }
     const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
-    $('shopDaysInfo-' + id).textContent = `入貨那天算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
+    $('shopDaysInfo-' + id).textContent = `出庫日算第 1 天；蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
     $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
       const items = [...dayM.get(nDay).values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch));
       return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? guessWhy(x) : ''}${x.fix ? `（照 ${md(x.fix)} 閉店的 POS 批號庫存表校正）` : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
@@ -3538,12 +3538,12 @@ async function openShopImport(sid) {
     toast(`已匯入${SHOP_TYPES[res.type]}：${msg}`, !!short, short ? 9000 : 6000);
   });
 }
-// 可販售期設定（只用在門市：入貨那天算第 1 天）
+// 可販售期設定（只用在門市：出庫日算第 1 天）
 async function editShopRule() {
   if (!can('setting')) return;
   const r = sellRule(), f = (id, lab, v, max) => `<div class="field"><label for="${id}">${lab}</label><input id="${id}" type="number" min="1" max="${max}" step="1" value="${v}"></div>`;
   const res = await modal({ title: '可販售期', ok: '儲存',
-    html: `<p class="modal-note">只用在<strong>門市</strong>：入貨那天算第 1 天，最後可販售日＝入貨日＋可販售天數－1。生巧克力＝品號 CL 開頭，其他都算蛋糕類。改了之後，門市現有的庫存也會照新規則重算。總公司不受影響（照半成品、現貨的有效日期）。</p>${f('sl-cd', '蛋糕類：可販售幾天', r.cake.days, 365)}${f('sl-cw', '蛋糕類：第幾天開始提醒', r.cake.warnFrom, 365)}${f('sl-hd', '生巧克力：可販售幾天', r.choc.days, 365)}${f('sl-hw', '生巧克力：第幾天開始提醒', r.choc.warnFrom, 365)}<p class="modal-error" hidden></p>`,
+    html: `<p class="modal-note">只用在<strong>門市</strong>：出庫日（＝排單日）算第 1 天，最後可販售日＝出庫日＋可販售天數－1。生巧克力＝品號 CL 開頭，其他都算蛋糕類。改了之後，門市現有的庫存也會照新規則重算。總公司不受影響（照半成品、現貨的有效日期）。</p>${f('sl-cd', '蛋糕類：可販售幾天', r.cake.days, 365)}${f('sl-cw', '蛋糕類：第幾天開始提醒', r.cake.warnFrom, 365)}${f('sl-hd', '生巧克力：可販售幾天', r.choc.days, 365)}${f('sl-hw', '生巧克力：第幾天開始提醒', r.choc.warnFrom, 365)}<p class="modal-error" hidden></p>`,
     collect: b => {
       const v = id => Number(b.querySelector('#' + id).value), out = { cake: { days: v('sl-cd'), warnFrom: v('sl-cw') }, choc: { days: v('sl-hd'), warnFrom: v('sl-hw') } };
       for (const [k, x] of Object.entries(out)) { if (!Number.isInteger(x.days) || x.days < 1 || x.days > 365) throw Error(`${SELL_NAMES[k]}的可販售天數要是 1～365 的整數`); if (!Number.isInteger(x.warnFrom) || x.warnFrom < 1 || x.warnFrom > x.days) throw Error(`${SELL_NAMES[k]}的提醒日要在第 1～${x.days} 天之間`); }
