@@ -2508,7 +2508,14 @@ function posFixMatch(P, D, mode) {
 }
 async function openPosFix(picked) {
   if (!can('ship')) return;
-  const file = picked || await new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = SYS_ACCEPT; i.addEventListener('change', () => res(i.files[0] || null)); i.click(); });
+  // 先開一個有「選擇檔案」欄的視窗（選好檔案就自動往下），不直接跳出選檔視窗
+  let file = picked;
+  if (!file) {
+    const pr0 = modal({ title: '門市批號校正：選檔案', ok: '下一步：預覽', html: `<p class="modal-note">選 POS 匯出的「批號庫存表」（那天三家門市的報表都上傳完之後匯出）。選好檔案會直接打開預覽，按「確認校正」才會存。</p><div class="field"><label for="pf-file">批號庫存表</label><input id="pf-file" type="file" accept="${esc(SYS_ACCEPT)}"></div><p class="modal-error" hidden></p>`,
+      collect: b => { const f = b.querySelector('#pf-file').files[0]; if (!f) throw Error('請選批號庫存表'); return f; } });
+    $('modalBody').querySelector('#pf-file').addEventListener('change', e => { if (e.target.files[0]) $('modalForm').requestSubmit(); });
+    file = await pr0;
+  }
   if (!file) return;
   let P; try { P = posFixParse(await readTableFile(file)); } catch (e) { toast('讀不到這個檔案：' + (e.message || e), true, 8000); return; }
   let D = P.maxD || addDays(TODAY(), -1), X = null;
