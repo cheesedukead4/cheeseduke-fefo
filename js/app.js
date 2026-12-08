@@ -2299,14 +2299,20 @@ function shopLedger(shop, list = data.shops, planIn = null) {
     const cand = [...lots.filter(l => l.product === r.product && ok(l)).sort(fefo), ...lots.filter(l => l.product !== r.product && baseCode(l.product) === base && ok(l)).sort(fefo)];
     const take = (l, want) => { const q = clampQty(Math.min(l.left, want)); if (q <= 0) return 0; l.left = clampQty(l.left - q); need = clampQty(need - q); const x = parts.find(y => y.batch === l.batch && y.expiry === l.expiry && y.date === l.date); if (x) x.q = clampQty(x.q + q); else parts.push({ batch: l.batch, expiry: l.expiry, q, date: l.date }); return q; };
     // 匯入的 POS 銷售明細有批號（r.pref { 批號: 數量 }）：先扣那個批號，不夠或門市沒有那個批號才照先到期先扣（不會因為批號對不上就變缺口）
-    // 先分商品再看批號（2026-12-07 起）：同一個商品先扣那個批號、再照先到期先扣，都不夠才扣同一個品號第一段的其他商品（一樣先扣那個批號）。
-    // 之前先找批號：一般品會扣到同批號的組合品（京站 12/06 小原賣 15 個，扣到小原|Hello Kitty 5 個），組合品也會扣到同批號的一般品
+    // 2026-12-07（v99）改成先分商品再看批號：之前先找批號，一般品會扣到同批號的組合品（京站 12/06 小原賣 15 個，扣到小原|Hello Kitty 5 個）。
+    // 但同一個商品扣不到那個批號時，會在同商品先到期先扣，POS 批號在別的商品（一般品／烙印／組合品）就扣錯批號，舊批號一直留著
+    // （12/07 閉店東橋 9 個、A11 9 個批號對不上 POS，A11 還留著 2 個過期的 CK-01）。
+    // 2026-12-08（v102）起：① 同一個商品的 POS 批號 ② 同一個品號第一段其他商品的 POS 批號：扣那個批號（POS 賣出的就是那個蛋糕），
+    // 同一個商品剩的（先到期）改掛到那個商品（moved），兩個商品的數量都不變（組合品不會被一般品扣少）③ 都沒有才先到期先扣（同商品 → 其他商品）
     const pl = r.pref && !r.batch ? Object.entries(r.pref).map(([b, pq]) => [b, clampQty(Number(pq) || 0)]) : [];
-    const pass = arr => {
-      for (const p of pl) for (const l of arr) { if (p[1] <= 0 || need <= 0) break; if (l.batch === p[0]) p[1] = clampQty(p[1] - take(l, Math.min(p[1], need))); }
-      for (const l of arr) { if (need <= 0) break; take(l, need); }
-    };
-    pass(cand.filter(l => l.product === r.product)); pass(cand.filter(l => l.product !== r.product));
+    const same = cand.filter(l => l.product === r.product), other = cand.filter(l => l.product !== r.product);
+    for (const p of pl) for (const l of same) { if (p[1] <= 0 || need <= 0) break; if (l.batch === p[0]) p[1] = clampQty(p[1] - take(l, Math.min(p[1], need))); }
+    for (const p of pl) for (const l2 of other) {
+      if (p[1] <= 0 || need <= 0) break; if (l2.batch !== p[0] || !(l2.left > 0)) continue;
+      let q = take(l2, Math.min(p[1], need)); p[1] = clampQty(p[1] - q);
+      for (const l1 of same) { if (q <= 1e-7) break; const t = clampQty(Math.min(q, l1.left)); if (t <= 0) continue; l1.left = clampQty(l1.left - t); q = clampQty(q - t); lots.push({ ...l1, id: `${l1.id}>${lots.length}`, product: l2.product, qty: t, left: t, moved: l1.product }); }
+    }
+    for (const arr of [same, other]) for (const l of arr) { if (need <= 0) break; take(l, need); }
     outs.set(r.id, { done: clampQty(r.quantity - need), short: need, parts });
   }
   return { lots, outs };
