@@ -750,11 +750,16 @@ const shopAlertN = {};
 const sysMark = d => FEStore.get('settings', 'sys-' + d);
 // 門市入庫單對揀貨總表的排單（每個品號第一段）：picks／recvs＝{ 日期: { 品號: 數量 } }。入庫照日期先後，先補最早還沒收齊的排單（入庫日前 2 天到當天），
 // 一天的排單可以分好幾張入庫單收。回傳 need（排單還沒收到的）、surplus（入庫單多出來的＝揀貨總表沒有）、used（每個入庫日補了哪幾天的排單）
+// 晚到的入庫（2026-12-08 起）：補完入庫日前 2 天到當天的排單還多的，再補入庫日前 3～RECV_LATE 天還沒收齊的排單（早的先），
+// 照原本的排單算（入貨日、批號、可販售期都照排單），不記成入庫少收＋多收補記。
+// 12/04 寄 A11 的 81 個 12/07 才入庫，之前被記成 12/04 入庫少收＋12/07 多收補記（品項待確認、沒有批號、可販售期從 12/07 起算，晚了 3 天）
+const RECV_LATE = 7;
+const recvLateDays = d => { const o = []; for (let k = RECV_LATE; k >= 3; k--) o.push(addDays(d, -k)); return o; };
 function recvMatch(picks, recvs) {
   const need = {}, surplus = {}, used = {}; for (const [d, m] of Object.entries(picks)) need[d] = { ...m };
   for (const d of Object.keys(recvs).sort()) for (const [c, q0] of Object.entries(recvs[d] || {})) {
     let q = Number(q0) || 0;
-    for (const p of [addDays(d, -2), addDays(d, -1), d]) { if (q <= 1e-7) break; const n = (need[p] && need[p][c]) || 0; if (n <= 1e-7) continue; const t = clampQty(Math.min(n, q)); need[p][c] = clampQty(n - t); q = clampQty(q - t); (used[d] = used[d] || new Set()).add(p); }
+    for (const p of [addDays(d, -2), addDays(d, -1), d, ...recvLateDays(d)]) { if (q <= 1e-7) break; const n = (need[p] && need[p][c]) || 0; if (n <= 1e-7) continue; const t = clampQty(Math.min(n, q)); need[p][c] = clampQty(n - t); q = clampQty(q - t); (used[d] = used[d] || new Set()).add(p); }
     if (q > 1e-7) (surplus[d] = surplus[d] || {})[c] = clampQty(q);
   }
   return { need, surplus, used };
@@ -1219,9 +1224,14 @@ async function sysImportStep2(files, scope = '') {
   // 第二輪：照 App 實際的門市入貨（揀貨總表帶入的、門市手動登錄的；這次要重算的補記不算）對入庫單，以入庫單為準：多收補記、少收扣回
   for (const { s, mine, recvs, hqRows } of ctx) {
     const rs = shopReset(s.id), cut = rs ? rs.cut : '', planAll = shopBatchPlan();
+    // 晚到的入庫（2026-12-08 起）：入庫最晚補到排單後 RECV_LATE 天，這次檔案的入庫日前後的入庫單都要算進來（之前匯過的存在 sys-日期；
+    // 例如重匯比較早的日子，之後晚到的入庫也要算）。排單從 lo 起算：lo 往後 RECV_LATE 天內的排單可能補到 lo 以前的排單該用的入庫，
+    // 所以少收只判斷 evalFrom（這次最早的入庫日往前 RECV_LATE 天）以後的排單
+    const lo = addDays(mine[0], -2 * RECV_LATE), hi = [addDays(mine[mine.length - 1], RECV_LATE), TODAY()].sort()[0], evalFrom = addDays(mine[0], -RECV_LATE);
+    for (let d = lo; d <= hi; d = addDays(d, 1)) { if (recvs[d] || mine.includes(d)) continue; const mk = sysMark(d), rv = mk && mk.recv && mk.recv[s.id]; if (rv) recvs[d] = rv; }
     if (cut) for (const d of Object.keys(recvs)) if (d <= cut) delete recvs[d]; // 歸零以前的入庫已經盤進去了
-    const want2 = Object.keys(recvs).concat(mine).flatMap(d => [d, addDays(d, -1), addDays(d, -2)]), picks = {}, carry = [];
-    for (const r of data.shops) if (r.shop === s.id && r.type === 'in' && !r.aud && !r.xfrom && !String(r.id).startsWith('adj-in-') && want2.includes(r.date)) {
+    const picks = {}, carry = [];
+    for (const r of data.shops) if (r.shop === s.id && r.type === 'in' && !r.aud && !r.xfrom && !String(r.id).startsWith('adj-in-') && r.date >= lo && r.date <= hi) {
       if (cut && r.date <= cut) { carry.push({ day: r.date, product: r.product, left: r.quantity, parts: (planAll.get(r.id) || []).map(x => ({ ...x })) }); continue; } // 歸零前排單的：入庫在歸零後的才算（照入庫日）
       const c = baseCode(r.product), m = picks[r.date] = picks[r.date] || {}; m[c] = clampQty((m[c] || 0) + r.quantity);
     }
@@ -1236,34 +1246,35 @@ async function sysImportStep2(files, scope = '') {
           if (left <= 1e-7) break; if (h.left <= 1e-7 || h.day < addDays(d, -2) || baseCode(h.product) !== c) continue;
           const t = clampQty(Math.min(left, h.left)); h.left = clampQty(h.left - t); left = clampQty(left - t);
           const scan = {}; let need = t; for (const pt of h.parts) { if (need <= 1e-7) break; if (!pt.batch || pt.qty <= 1e-7) continue; const u = clampQty(Math.min(need, pt.qty)); pt.qty = clampQty(pt.qty - u); need = clampQty(need - u); scan[pt.batch] = clampQty((scan[pt.batch] || 0) + u); }
-          const f = { sid: s.id, date: d, product: h.product, q: t, carry: h.day, scan }; rr.found.push(f); adjIn.push(f);
+          const f = { sid: s.id, date: d, rday: d, product: h.product, q: t, carry: h.day, scan }; rr.found.push(f); adjIn.push(f);
         }
         for (const h of hqRows) {
           if (left <= 1e-7) break; if (h.left <= 1e-7 || h.day < addDays(d, -2) || h.day > d) continue;
           const p = (h.code && matchProductCell(h.code)) || matchProductCell(h.name); if (!p || baseCode(p.name) !== c) continue;
           const t = clampQty(Math.min(left, h.left)); h.left = clampQty(h.left - t); left = clampQty(left - t);
-          const f = { sid: s.id, date: h.day, product: p.name, q: t }; rr.found.push(f); adjIn.push(f);
+          const f = { sid: s.id, date: h.day, rday: d, product: p.name, q: t }; rr.found.push(f); adjIn.push(f);
         }
         if (left > 1e-7) { rr.unfound.push([c, left]); pendIn.push({ sid: s.id, date: d, code: c, q: left }); }
       }
       rr.short = Object.entries(M.need).filter(([p]) => rr.used.includes(p)).flatMap(([p, m]) => Object.entries(m).filter(([, q]) => q > 1e-7).map(([c, q]) => `${md(p)} ${c}×${fmt(q)}`));
     }
     // 少收：排單日 P、P＋1、P＋2 這間門市的調整明細表都匯了（那天門市沒有入庫單也算），P 還沒收齊的
+    // 晚到的入庫補回排單以後，之前記的入庫少收在這裡重新判斷（沒有少收就刪掉，shortDrop）
     for (const P of Object.keys(picks)) {
-      if (![P, addDays(P, 1), addDays(P, 2)].every(x => covered(s.id, x))) continue;
+      if (P < evalFrom || ![P, addDays(P, 1), addDays(P, 2)].every(x => covered(s.id, x))) continue;
       shortEval.push({ sid: s.id, date: P });
       for (const [c, q] of Object.entries(M.need[P] || {})) if (q > 1e-7) shortIn.push({ sid: s.id, date: P, code: c, q });
     }
   }
   // 揀貨總表 hq 單找到的多收 → 門市入貨紀錄（入貨日＝排單日；同一間門市再匯入一次會取代這次範圍內的）
   const adjInRecs = [], adjInDrop = [], who0 = myName(), at0 = nowIso(), acc = new Map();
-  for (const x of adjIn) { if (!canShop(x.sid)) continue; const id = `adj-in-${x.sid}-${x.date}-${productCodeOf(x.product)}${x.carry ? '-c' : ''}`, a = acc.get(id) || { ...x, id, q: 0, scan: {} }; a.q = clampQty(a.q + x.q); for (const [b, q] of Object.entries(x.scan || {})) a.scan[b] = clampQty((a.scan[b] || 0) + q); acc.set(id, a); }
-  for (const x of acc.values()) { const old = data.shops.find(r => r.id === x.id), sc = Object.keys(x.scan).length ? { scan: x.scan } : {}; adjInRecs.push(old ? { ...old, product: x.product, quantity: x.q, ...sc, ...stampEdit() } : { id: x.id, shop: x.sid, type: 'in', date: x.date, fromDate: x.date, product: x.product, quantity: x.q, batch: '', ...sc, expiryDate: shopExpiryFor(x.product, x.date), note: x.carry ? `盤點歸零後才入庫（${md(x.carry)} 排單）` : '揀貨總表：總公司訂的門市單（對入庫單）', seq: nextSeq(), by: who0, at: at0 }); }
+  for (const x of adjIn) { if (!canShop(x.sid)) continue; const id = `adj-in-${x.sid}-${x.date}-${productCodeOf(x.product)}${x.carry ? '-c' : ''}`, a = acc.get(id) || { ...x, id, q: 0, scan: {} }; a.q = clampQty(a.q + x.q); if ((x.rday || '') > (a.rday || '')) a.rday = x.rday; for (const [b, q] of Object.entries(x.scan || {})) a.scan[b] = clampQty((a.scan[b] || 0) + q); acc.set(id, a); }
+  for (const x of acc.values()) { const old = data.shops.find(r => r.id === x.id), sc = Object.keys(x.scan).length ? { scan: x.scan } : {}; adjInRecs.push(old ? { ...old, product: x.product, quantity: x.q, rday: x.rday, ...sc, ...stampEdit() } : { id: x.id, shop: x.sid, type: 'in', date: x.date, fromDate: x.date, rday: x.rday, product: x.product, quantity: x.q, batch: '', ...sc, expiryDate: shopExpiryFor(x.product, x.date), note: x.carry ? `盤點歸零後才入庫（${md(x.carry)} 排單）` : '揀貨總表：總公司訂的門市單（對入庫單）', seq: nextSeq(), by: who0, at: at0 }); }
   // 品項待確認的多收（找不到品名）：先記成同一個品號第一段的一般品＋pend（門市確認過品項的保留門市選的）
   for (const x of pendIn) {
     if (!canShop(x.sid)) continue; const p = matchProductCell(x.code); if (!p) continue;
     const id = `adj-in-${x.sid}-${x.date}-${x.code}-p`, old = data.shops.find(r => r.id === id);
-    adjInRecs.push(old ? { ...old, quantity: x.q, ...stampEdit() } : { id, shop: x.sid, type: 'in', date: x.date, fromDate: x.date, product: p.name, quantity: x.q, batch: '', pend: true, expiryDate: shopExpiryFor(p.name, x.date), note: '入庫單多收（品項待確認：入庫單沒有烙印，請門市選實際品項）', seq: nextSeq(), by: who0, at: at0 });
+    adjInRecs.push(old ? { ...old, quantity: x.q, rday: x.date, ...stampEdit() } : { id, shop: x.sid, type: 'in', date: x.date, fromDate: x.date, rday: x.date, product: p.name, quantity: x.q, batch: '', pend: true, expiryDate: shopExpiryFor(p.name, x.date), note: '入庫單多收（品項待確認：入庫單沒有烙印，請門市選實際品項）', seq: nextSeq(), by: who0, at: at0 });
   }
   // 入庫少收：從那天的門市入貨扣回（扣那天這個品號第一段數量最多的品項；門市帳同一個品號第一段互相扣）
   const shortRecs = [], shortDrop = [];
@@ -1274,8 +1285,14 @@ async function sysImportStep2(files, scope = '') {
     shortRecs.push(old ? { ...old, quantity: x.q, ...stampEdit() } : { id, shop: x.sid, type: 'short', date: x.date, product: p, quantity: x.q, batch: '', note: '入庫少收（排單後 2 天內的入庫單都沒收到）', seq: nextSeq(), by: who0, at: at0 });
   }
   for (const e of shortEval) for (const r of data.shops) if (r.shop === e.sid && r.date === e.date && String(r.id).startsWith(`adj-short-${e.sid}-${e.date}-`) && !shortRecs.some(y => y.id === r.id)) shortDrop.push(r.id);
-  const rWin = recvRes.length ? [addDays(recvRes.map(x => x.date).sort()[0], -2), recvRes.map(x => x.date).sort().pop()] : null;
-  if (rWin) for (const r of data.shops) if (String(r.id).startsWith('adj-in-') && recvRes.some(x => x.sid === r.shop) && r.date >= rWin[0] && r.date <= rWin[1] && !adjInRecs.some(y => y.id === r.id)) adjInDrop.push(r.id);
+  // 只重算這次檔案裡入庫日的補記（2026-12-08 起）：之前匯入某天會刪掉那間門市入庫日前 2 天的補記，那幾天的入庫這次沒有重算
+  // （例如門市晚上只上傳今天的報表，昨天的多收補記就不見了）。補記的 rday＝入庫日；之前記的沒有 rday：品項待確認（-p）、盤點歸零後才入庫（-c）
+  // 的入貨日就是入庫日，揀貨總表找到的（入貨日＝排單日）那天起 3 天裡有入庫單的日子都在這次的檔案裡才重算
+  for (const { s, mine, recvs } of ctx) for (const r of data.shops) {
+    const id = String(r.id); if (r.shop !== s.id || !id.startsWith('adj-in-') || adjInRecs.some(y => y.id === id)) continue;
+    const src = r.rday || (id.endsWith('-p') || id.endsWith('-c') ? r.date : ''), ds = src ? [src] : [r.date, addDays(r.date, 1), addDays(r.date, 2)].filter(x => recvs[x] || mine.includes(x));
+    if (ds.length && ds.every(x => mine.includes(x))) adjInDrop.push(id);
+  }
   // 門市領取、耗損 → 產品（補帶入貨可能新增產品，所以放在補帶之後）；調整明細表只有品號第一段，對到一般品（例如 CK-01 6原）
   const takeUn = new Set(), groupAdj = raw => { const g = new Map(); for (const x of raw) { const p = matchProductCell(x.code); if (!p || isExcluded(p.name)) { takeUn.add(x.code); continue; } const k = x.shop + '|' + x.date, m = g.get(k) || new Map(); m.set(p.name, clampQty((m.get(p.name) || 0) + x.q)); g.set(k, m); } return g; };
   const take = groupAdj(takeRaw), waste = groupAdj(wasteRaw);
@@ -1371,7 +1388,7 @@ async function sysImportStep2(files, scope = '') {
     xferRows.length || xferUn.size ? sec('門市之間調撥（調整明細：門市的出庫 → 另一間門市的入庫）', `${xferRows.length ? `<div class="table-scroll">${table(['寄出門市', '調出日', '品項', '數量#', '收到的門市（調入日）', '調出單的批號', '缺口#'], xferRows, '')}</div>` : ''}<p class="modal-note">寄出的門市記「調出」（有批號先扣那個批號）；收到的門市記成「調入」，批號、可販售期照寄出那批貨，不對總公司的排單。對不到調入的（例如隔天才入庫）先只扣寄出的門市，之後匯入有調入單的那天會自動對上。${xferUn.size ? `產品清單沒有、沒有匯入：${esc([...xferUn].join('、'))}` : ''}</p>`) : '',
     takeRows.length || takeUn.size ? sec('門市領取（調整明細）', `${takeRows.length ? `<div class="table-scroll">${table(['門市', '日期', '這次加上去', '缺口#', '方式'], takeRows, '')}</div>` : ''}${takeUn.size ? `<p class="modal-note">產品清單沒有、沒有匯入：${esc([...takeUn].join('、'))}</p>` : ''}`) : '',
     shortRecs.length || shortDrop.length ? sec('入庫少收（排單後 2 天內的入庫單都沒收到，從門市入貨扣回）', shortRecs.length ? `<div class="table-scroll">${table(['門市', '排單日', '品項', '少收#'], shortRecs.map(r => `<tr>${td(esc(shopName(r.shop)))}${tdm(r.date)}${td(esc(r.product))}<td class="num">${fmt(r.quantity)}</td></tr>`), '')}</div>` : '<p class="modal-note">之前記的入庫少收這次都收到了，會刪掉。</p>') : '',
-    recvRows.length || recvErr ? sec('門市入庫核對（第二關：入庫單 vs 商品總計，以入庫單為準）', recvErr ? `<div class="notice warning">${esc(recvErr)}</div>` : `<div class="table-scroll">${table(['門市', '入庫日', '入庫#', '對到排單', '揀貨總表寄門市沒有的', '排單還沒收到的'], recvRows, '')}</div><p class="modal-note">入庫單照日期先後，先補最早還沒收齊的排單（入庫日前 2 天到當天），一天的排單可以分好幾張入庫單收。<strong>以入庫單為準</strong>：多收的照入庫單補記成門市入貨，品名先到揀貨總表「總公司訂、取貨門市是門市」的單找（含烙印、入貨日＝排單日），找不到的記成「品項待確認」（入庫單沒有烙印，不當成一般品），請門市在入貨確認選實際品項；排單後 2 天內的入庫單都沒收到的（少收）從門市入貨扣回，記成「入庫少收」。</p>`) : '',
+    recvRows.length || recvErr ? sec('門市入庫核對（第二關：入庫單 vs 商品總計，以入庫單為準）', recvErr ? `<div class="notice warning">${esc(recvErr)}</div>` : `<div class="table-scroll">${table(['門市', '入庫日', '入庫#', '對到排單', '揀貨總表寄門市沒有的', '排單還沒收到的'], recvRows, '')}</div><p class="modal-note">入庫單照日期先後，先補最早還沒收齊的排單（入庫日前 2 天到當天；還多的再補入庫日前 3～${RECV_LATE} 天還沒收齊的＝晚到，照原本的排單算），一天的排單可以分好幾張入庫單收。<strong>以入庫單為準</strong>：多收的照入庫單補記成門市入貨，品名先到揀貨總表「總公司訂、取貨門市是門市」的單找（含烙印、入貨日＝排單日），找不到的記成「品項待確認」（入庫單沒有烙印，不當成一般品），請門市在入貨確認選實際品項；排單後 2 天內的入庫單都沒收到的（少收）從門市入貨扣回，記成「入庫少收」；排單後 ${RECV_LATE} 天內晚到的，匯入那天的報表時會刪掉少收、照原本的排單算。</p>`) : '',
     batchTxt.length ? sec('批號', `<p class="modal-note">${esc(batchTxt.join('；'))}。</p>`) : '',
     prodRows.length ? sec('生產核對（調整明細 vs 總表）', `<div class="table-scroll">${table(['日期', '品號數#', '核對（系統的生產＝總表的實際生產；半成品模式＝半成品轉現貨＋生產轉現貨＋現貨增加）'], prodRows, '')}</div>`) : '',
     other.size ? `<p class="modal-note">不匯入庫存：${esc([...other].map(([k, q]) => `${k} ${fmt(q)} 個`).join('、'))}${scope ? '' : '（總公司的增減照總表；總公司的出庫、領取會列在交易明細核對表的「調整單」欄，跟總表一起核對）'}。</p>` : ''
@@ -2225,6 +2242,7 @@ function sanitizeShop(r) {
   if (r.phase === 'open' || r.phase === 'close') x.phase = r.phase;
   if (r.type === 'in' && isDate(r.sellFrom) && r.sellFrom <= r.date) x.sellFrom = r.sellFrom;
   if (r.type === 'in' && r.pend) x.pend = true;
+  if (r.type === 'in' && isDate(r.rday)) x.rday = r.rday; // 補記（adj-in-）是哪天的入庫單（2026-12-08 起）
   if (r.type === 'in' && r.first) x.first = true; // 期初（門市盤點歸零重來） // 品項待確認（入庫單多收、揀貨總表找不到品名）
   if (r.type === 'loss' && r.unk) x.unk = true;
   if (r.type === 'in' && SHOPS.some(y => y.id === r.xfrom) && r.xfrom !== r.shop) { x.xfrom = r.xfrom; if (r.xout) x.xout = String(r.xout).slice(0, 120); }
@@ -2331,7 +2349,7 @@ function hqShipBatches(ledger) {
   for (const list of m.values()) list.sort((a, b) => (a.pri || 0) - (b.pri || 0) || (a.opening ? 0 : 1) - (b.opening ? 0 : 1) || cmp(a.exp, b.exp) || cmp(a.batch, b.batch));
   return m;
 }
-// 門市入庫單上的批號（2026-12-04 起調整明細表有批號欄）：照 recvMatch 的順序（入庫日前 2 天到當天、先補最早還沒收齊的排單），
+// 門市入庫單上的批號（2026-12-04 起調整明細表有批號欄）：照 recvMatch 的順序（入庫日前 2 天到當天、先補最早還沒收齊的排單；還多的再補晚到的），
 // 算出每天排單（每個品號第一段）實際收到哪些批號 → Map('排單日|品號' → { 批號: 數量 })。盤點歸零日（含）以前的、期初、補記的不算
 let recvBatchMemo = { data: null, m: new Map() };
 function shopRecvBatches(sid) {
@@ -2346,7 +2364,7 @@ function shopRecvBatches(sid) {
       // 有批號的照批號日期先舊後新，沒有批號的部分放最後（只佔排單、不記批號）
       const bs = Object.entries(rb[c] || {}).sort((a, b) => cmp(batchDate(a[0]) || a[0], batchDate(b[0]) || b[0])), known = sumQ(bs, x => x[1]);
       const parts = [...bs.map(([b, q]) => ({ b, q: Number(q) || 0 })), ...(q0 - known > 1e-7 ? [{ b: '', q: clampQty(q0 - known) }] : [])];
-      for (const pt of parts) for (const p of [addDays(d, -2), addDays(d, -1), d]) {
+      for (const ps of [[addDays(d, -2), addDays(d, -1), d], recvLateDays(d)]) for (const pt of parts) for (const p of ps) {
         if (pt.q <= 1e-7) break; const n = (need[p] && need[p][c]) || 0; if (n <= 1e-7) continue;
         const t = clampQty(Math.min(n, pt.q)); need[p][c] = clampQty(n - t); pt.q = clampQty(pt.q - t);
         if (pt.b) { const k = p + '|' + c, o = out.get(k) || {}; o[pt.b] = clampQty((o[pt.b] || 0) + t); out.set(k, o); }
