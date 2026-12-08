@@ -1110,12 +1110,16 @@ async function sysImportStep2(files, scope = '') {
   // 門市上傳（2026-12-05 起）：三家門市的資料都帶入，誰先關店上傳都一樣（帶入過的列略過）；總公司的部分（倉庫 1）等總公司隔天早上匯入
   // 權限：上傳的人有這間門市的權限，就可以一起存三家門市的紀錄（使用者決定）。「這天這間門市的調整明細表匯過」只記上傳的那間（判斷少收用，別間門市可能還沒關店）
   const canShop = sid => can(shopPerm(sid)) || (!!S && can(shopPerm(S.id))), covShop = sid => !scope || sid === scope;
-  const txFiles = files.filter(f => f.kind === 'tx'), adjFiles = files.filter(f => f.kind === 'adj'), adjRows = adjFiles.flatMap(f => f.adj.rows);
+  // 門市上傳只帶入今天和昨天的列（2026-12-08 起）：12/07 有門市上傳了一整週的調整明細表，之前的入庫被重新核對，A11 多記了 12/01、12/02 的入庫少收 194 個；
+  // 之前的日子要重匯，請總公司用「匯入系統報表」
+  const oldCut = S ? addDays(TODAY(), -1) : '', oldN = new Map(), isOld = d => !!(oldCut && d && d < oldCut && (oldN.set(d, (oldN.get(d) || 0) + 1), true));
+  const txFiles = files.filter(f => f.kind === 'tx'), adjFiles = files.filter(f => f.kind === 'adj'), adjRows = adjFiles.flatMap(f => f.adj.rows).filter(x => !isOld(x.date));
   toast('整理中…', false, 20000);
   // 帶入過的列（settings imk-日期）：再匯入同一列就略過；這次選了好幾個檔案、內容重複的也只算一次
   const knownMemo = new Map(), seen = new Map(), dupN = new Map();
   const knownOf = (type, sid, d) => { const k = `${type}|${sid}|${d}`; if (!knownMemo.has(k)) { const r = FEStore.get('settings', 'imk-' + d), a = r && r[type] && r[type][sid]; knownMemo.set(k, Array.isArray(a) ? new Set(a) : null); } return knownMemo.get(k); };
-  const fresh = (type, sid, d, h) => { const k = `${type}|${sid}|${d}`, kn = knownOf(type, sid, d); let s = seen.get(k); if (!s) seen.set(k, s = new Set()); if ((kn && kn.has(h)) || s.has(h)) { dupN.set(k, (dupN.get(k) || 0) + 1); return false; } s.add(h); return true; };
+  // ha：舊算法的代號（v100 以前記下的代號是交易時間四捨五入），兩個有一個帶入過就算帶入過
+  const fresh = (type, sid, d, h, ha = '') => { const k = `${type}|${sid}|${d}`, kn = knownOf(type, sid, d); let s = seen.get(k); if (!s) seen.set(k, s = new Set()); if ((kn && (kn.has(h) || (ha && kn.has(ha)))) || s.has(h)) { dupN.set(k, (dupN.get(k) || 0) + 1); return false; } s.add(h); return true; };
   const dupSum = pre => sumQ([...dupN].filter(([k]) => k.startsWith(pre)), ([, n]) => n);
   // 調整明細表：分類（門市自己上傳時只看那間門市的倉庫）
   const takeRaw = [], wasteRaw = [], recv = new Map(), recvB = new Map(), prod = new Map(), other = new Map(), hqOut = new Map(), hqOutB = new Map();
@@ -1303,12 +1307,26 @@ async function sysImportStep2(files, scope = '') {
   // 門市帳起算日以前的列不記代號（本來就不匯入）；沒有這間門市權限的、門市上傳時其他門市的列不匯入
   // 重算（2026-12-07 起）：這次的檔案包含這間門市這天帶入過的全部列（例如總公司隔天匯入全部、或重新匯入那天完整的交易明細表），
   // 就照這次的檔案重新整理那天的銷售、取代上次的數字（組合品的規則改過時，之前帶入的也會照新規則重算）；只有一部分的檔案照舊只加上沒帶入過的
-  const hAll = new Map(); for (const f of txFiles) for (const [k, a] of (f.shop && f.shop.hashes) || []) { const x = hAll.get(k) || hAll.set(k, new Set()).get(k); for (const h of a) x.add(h); }
+  const hAll = new Map(); for (const f of txFiles) for (const [k, a] of [...((f.shop && f.shop.hashes) || []), ...((f.shop && f.shop.alts) || [])]) { const x = hAll.get(k) || hAll.set(k, new Set()).get(k); for (const h of a) x.add(h); }
   // 勾「重算」（總公司匯入才有）：檔案裡每一天都照這次的檔案取代（之前沒記代號的日子本來就是取代）
-  const redo = new Set([...hAll].filter(([k, x]) => { const [sid, d] = k.split('|'); if (!d || !canShop(sid) || (sStart && d < sStart)) return false; const kn = knownOf('sale', sid, d); return kn && kn.size && (files.redo && !scope || [...kn].every(h => x.has(h))); }).map(([k]) => k));
+  const redo = new Set([...hAll].filter(([k, x]) => { const [sid, d] = k.split('|'); if (!d || !canShop(sid) || (sStart && d < sStart) || (oldCut && d < oldCut)) return false; const kn = knownOf('sale', sid, d); return kn && kn.size && (files.redo && !scope || [...kn].every(h => x.has(h))); }).map(([k]) => k));
+  // 數量檢查（2026-12-08 起）：同一天的交易明細表是累計的，加上去以後這間門市這天的銷售不會比檔案整天的數量多。
+  // 會多出來＝代號對不上（同一天用不同的匯出方式上傳，12/06 三家門市的銷售被重複帶入約兩倍）：檔案的數量不比之前帶入的少就照檔案取代，比較少（比較早匯出的檔案）就不加
+  const qOf = g => sumQ(g.items, i => i.quantity), best = new Map(), qFile = new Map();
+  txFiles.forEach((f, fi) => { const m = new Map(); for (const g of (f.shop && f.shop.groups) || []) if (g.date) m.set(g.shop + '|' + g.date, (m.get(g.shop + '|' + g.date) || 0) + qOf(g)); for (const [k, q] of m) if (!qFile.has(k) || q >= qFile.get(k)) { qFile.set(k, q); best.set(k, fi); } });
+  const dSeen = new Map(), dryFresh = (sid, d, h, ha) => { const k = sid + '|' + d, kn = knownOf('sale', sid, d); let x = dSeen.get(k); if (!x) dSeen.set(k, x = new Set()); if ((kn && (kn.has(h) || (ha && kn.has(ha)))) || x.has(h)) return false; x.add(h); return true; };
+  const qNew = new Map(); for (const f of txFiles) for (const g of parseShopPaste(f.text, SHOPS[0].id, { skip: (sid, d, h, ha) => !d || (oldCut && d < oldCut) || !canShop(sid) || (sStart && d < sStart) || redo.has(sid + '|' + d) || !dryFresh(sid, d, h, ha) }).groups) if (g.date) qNew.set(g.shop + '|' + g.date, (qNew.get(g.shop + '|' + g.date) || 0) + qOf(g));
+  const over = new Map(); // 門市|日期 → { had, add, full, act: 'redo'（照檔案取代）| 'skip'（不加） }
+  for (const [k, n] of qNew) {
+    if (!(n > 0) || redo.has(k)) continue; const [sid, d] = k.split('|'), full = qFile.get(k) || 0;
+    const had = sumQ(data.shops.filter(r => r.shop === sid && r.type === 'sale' && r.date === d && String(r.id).startsWith(`imp-sale-${sid}-${d}-`)), r => r.quantity);
+    if (had > 0 && had + n > full + 1e-6) { const act = full >= had ? 'redo' : 'skip'; over.set(k, { had, add: n, full, act }); if (act === 'redo') redo.add(k); }
+  }
   const freshRedo = (sid, d, h) => { const k = `sale|${sid}|${d}`; let x = seen.get(k); if (!x) seen.set(k, x = new Set()); if (x.has(h)) return false; x.add(h); return true; };
-  const saleSkip = (shop, d, h) => !canShop(shop) ? true : (sStart && d && d < sStart) ? false : redo.has(shop + '|' + d) ? !freshRedo(shop, d, h) : !fresh('sale', shop, d, h);
-  const salesAll = mergeShopGroups(txFiles.flatMap(f => parseShopPaste(f.text, SHOPS[0].id, { skip: saleSkip }).groups).filter(g => g.date && canShop(g.shop)));
+  // 取代的日子只用這次的檔案裡最完整的一份（同一天選了好幾份不同匯出方式的檔案時，代號對不上也不會重複）
+  const skipOver = (k) => { dupN.set('sale|' + k, (dupN.get('sale|' + k) || 0) + 1); return true; };
+  const saleSkip = fi => (shop, d, h, ha) => { const k = shop + '|' + d; return !canShop(shop) || isOld(d) ? true : (sStart && d && d < sStart) ? false : over.has(k) && over.get(k).act === 'skip' ? skipOver(k) : redo.has(k) ? (best.has(k) && best.get(k) !== fi) || !freshRedo(shop, d, h) : !fresh('sale', shop, d, h, ha); };
+  const salesAll = mergeShopGroups(txFiles.flatMap((f, fi) => parseShopPaste(f.text, SHOPS[0].id, { skip: saleSkip(fi) }).groups).filter(g => g.date && canShop(g.shop)));
   const sales = salesAll.filter(g => !sStart || g.date >= sStart), salesBefore = salesAll.filter(g => sStart && g.date < sStart);
   const adjGroups = g => [...g.entries()].map(([k, m]) => { const [shop, date] = k.split('|'); return { shop, date, items: [...m].map(([product, quantity]) => ({ product, quantity })).sort((a, b) => productOrder(a.product, b.product)) }; }).filter(g => canShop(g.shop) && (!sStart || g.date >= sStart));
   const takes = adjGroups(take), wastes = adjGroups(waste);
@@ -1347,7 +1365,8 @@ async function sysImportStep2(files, scope = '') {
   const html = [
     dupTxt ? `<div class="notice">門市上傳過、或之前匯過的列<strong>不會再帶入</strong>：${esc(dupTxt)}。沒帶入過的才加上去。</div>` : '',
     hqRows.length ? sec('總公司出貨批號（交易明細・倉庫 1）', !can('ship') ? '<p class="modal-note">你沒有「出貨」權限，總公司的部分不會匯入。</p>' : txErr ? `<div class="notice warning">${esc(txErr)}；總公司的部分這次不會匯入。</div>` : txPreviewHtml(P, RM)) : (RM && RM.n ? sec('之前對不到排單表的交易明細', `<p class="modal-note"><strong>這次對到了 ${fmt(RM.q)} 個</strong>：${esc(RM.list.slice(0, 6).join('、'))}，會改成那天的批號。</p>`) : ''),
-    saleRows.length || salesBefore.length ? sec(`門市銷售（交易明細・倉庫 ${esc(SHOPS.map(s => s.pos).join('、'))}）`, `${saleRows.length ? `<div class="table-scroll">${table(['門市', '日期', '品項#', '這次加上去#', '帶入過略過（列）#', '缺口#', '方式'], saleRows, '')}</div>` : ''}${salesBefore.length ? `<p class="modal-note">${esc([...new Set(salesBefore.map(g => md(g.date)))].join('、'))} 在門市帳起算日（${md(sStart)}）以前，不匯入。</p>` : ''}<p class="modal-note">${files.redo && !scope ? '<strong>重算</strong>：檔案裡每一天都照這次的檔案<strong>取代</strong>上次匯入的數字（總公司出貨批號不動）。' : '帶入過的列略過、沒帶入過的加上去；檔案包含這天帶入過的全部列（例如隔天匯入完整的檔案）、或之前用舊版匯入的日子，照這次的檔案<strong>取代</strong>上次的數字。'}先扣 POS 上的批號，門市沒有那個批號才照先到期先扣。只扣門市自己的帳，跟總公司無關。</p>`) : '',
+    oldN.size ? `<div class="notice warning">門市上傳只帶入今天和昨天（${md(oldCut)} 起）的資料：檔案裡 ${esc([...oldN.keys()].sort().map(md).join('、'))} 的列不匯入。之前的日子要重匯，請總公司用「匯入系統報表」。</div>` : '',
+    saleRows.length || salesBefore.length ? sec(`門市銷售（交易明細・倉庫 ${esc(SHOPS.map(s => s.pos).join('、'))}）`, `${over.size ? `<div class="notice warning"><strong>這次的檔案跟之前帶入的列對不上</strong>（同一天用不同的匯出方式上傳），照數量判斷，不會重複扣：${esc([...over].map(([k, o]) => { const [sid, d] = k.split('|'); return `${shopName(sid)} ${md(d)} 之前帶入 ${fmt(o.had)} 個、檔案整天 ${fmt(o.full)} 個 → ${o.act === 'redo' ? '照這次的檔案取代' : '檔案比之前帶入的少，不加上去'}`; }).join('；'))}</div>` : ''}${saleRows.length ? `<div class="table-scroll">${table(['門市', '日期', '品項#', '這次加上去#', '帶入過略過（列）#', '缺口#', '方式'], saleRows, '')}</div>` : ''}${salesBefore.length ? `<p class="modal-note">${esc([...new Set(salesBefore.map(g => md(g.date)))].join('、'))} 在門市帳起算日（${md(sStart)}）以前，不匯入。</p>` : ''}<p class="modal-note">${files.redo && !scope ? '<strong>重算</strong>：檔案裡每一天都照這次的檔案<strong>取代</strong>上次匯入的數字（總公司出貨批號不動）。' : '帶入過的列略過、沒帶入過的加上去；檔案包含這天帶入過的全部列（例如隔天匯入完整的檔案）、或之前用舊版匯入的日子，照這次的檔案<strong>取代</strong>上次的數字。'}先扣 POS 上的批號，門市沒有那個批號才照先到期先扣。只扣門市自己的帳，跟總公司無關。</p>`) : '',
     wasteRows.length ? sec('門市耗損（調整明細，記成報廢）', `<div class="table-scroll">${table(['門市', '日期', '這次加上去', '缺口#', '方式'], wasteRows, '')}</div><p class="modal-note">員工摔壞、已過效期等，照先到期先扣（過期的也扣得到）。</p>`) : '',
     xferRows.length || xferUn.size ? sec('門市之間調撥（調整明細：門市的出庫 → 另一間門市的入庫）', `${xferRows.length ? `<div class="table-scroll">${table(['寄出門市', '調出日', '品項', '數量#', '收到的門市（調入日）', '調出單的批號', '缺口#'], xferRows, '')}</div>` : ''}<p class="modal-note">寄出的門市記「調出」（有批號先扣那個批號）；收到的門市記成「調入」，批號、可販售期照寄出那批貨，不對總公司的排單。對不到調入的（例如隔天才入庫）先只扣寄出的門市，之後匯入有調入單的那天會自動對上。${xferUn.size ? `產品清單沒有、沒有匯入：${esc([...xferUn].join('、'))}` : ''}</p>`) : '',
     takeRows.length || takeUn.size ? sec('門市領取（調整明細）', `${takeRows.length ? `<div class="table-scroll">${table(['門市', '日期', '這次加上去', '缺口#', '方式'], takeRows, '')}</div>` : ''}${takeUn.size ? `<p class="modal-note">產品清單沒有、沒有匯入：${esc([...takeUn].join('、'))}</p>` : ''}`) : '',
@@ -3355,10 +3374,12 @@ const numCell = v => { const t = clean(v).replace(/[,，\s]/g, ''); return t ===
 const lineHash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(36); };
 // 同一個檔案裡一模一樣的列（同一張單同品號同數量）照出現順序編號 #1、#2…
 const lineCounter = () => { const m = new Map(); return k => { const n = (m.get(k) || 0) + 1; m.set(k, n); return n; }; };
-// 交易時間：Excel 日期序號（46360.72843726852）或文字（2026/12/04 17:29:03）都換成秒，xls、xlsx、CSV 匯出的小數位數不同也對得上
-function tsKey(v) {
+// 交易時間：Excel 日期序號（46360.72843726852）或文字（2026/12/04 17:29:03、2026-12-05 19:22:37.250）都換成秒，秒以下捨去，xls、xlsx、CSV 匯出的都對得上。
+// 2026-12-08 起序號也捨去：之前序號四捨五入、文字捨去，同一列用不同的匯出方式上傳時代號不一樣，12/06 三家門市的銷售被重複帶入（約兩倍）。
+// legacy＝之前的算法（序號四捨五入），只用來認 v100 以前記下的代號
+function tsKey(v, legacy = false) {
   const t = clean(v); if (!t) return '';
-  if (/^\d{5}(\.\d+)?$/.test(t)) return 's' + Math.round(Number(t) * 86400);
+  if (/^\d{5}(\.\d+)?$/.test(t)) { const x = Number(t) * 86400; return 's' + (legacy ? Math.round(x) : Math.floor(x + 1e-5)); }
   const m = t.match(/(\d{4})\D(\d{1,2})\D(\d{1,2})\D+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (m) return 's' + Math.round((Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - Date.UTC(1899, 11, 30)) / 1000);
   return t;
@@ -3373,9 +3394,10 @@ function tsKey(v) {
    組合庫存不夠時，門市帳會改扣同一個品號第一段的一般品（見 shopLedger），不會因為這樣變缺口。
    沒有標題列：每一行找品號或品名，數量取那一行最後一個數字（舊做法）。
    回傳 groups：[{ shop, date（'' = 用畫面選的日期）, items: [{ product, quantity, pref }] }]
-   opt.skip(shop, date, 代號)：回傳 true 的列不匯入（系統報表重複匯入時略過帶入過的列）；hashes：每間門市每天所有列的代號 */
+   opt.skip(shop, date, 代號, 舊代號)：回傳 true 的列不匯入（系統報表重複匯入時略過帶入過的列）；hashes：每間門市每天所有列的代號；
+   alts：舊算法（交易時間序號四捨五入）的代號，跟之前記下的代號比對用 */
 function parseShopPaste(text, sid, opt = {}) {
-  const rows = splitTable(text), skipped = [], untracked = new Map(), otherWh = new Map(), hashes = new Map(), dup = new Map(), occ = lineCounter();
+  const rows = splitTable(text), skipped = [], untracked = new Map(), otherWh = new Map(), hashes = new Map(), alts = new Map(), dup = new Map(), occ = lineCounter(), occA = lineCounter();
   let hi = -1, col = {};
   for (let i = 0; i < Math.min(rows.length, 8) && hi < 0; i++) {
     const f = re => rows[i].findIndex(c => re.test(c));
@@ -3416,10 +3438,11 @@ function parseShopPaste(text, sid, opt = {}) {
     if (!p && !code) { skipped.push(line); return; }
     // 這一列的代號：門市＋日期＋交易時間（沒有就用單號、訂單單號）＋品號＋數量（不含批號，新舊格式都一樣）
     if (hi >= 0) {
-      const tid = (col.time >= 0 && tsKey(cells[col.time])) || (col.doc >= 0 && clean(cells[col.doc])) || (col.order >= 0 && clean(cells[col.order])) || cells.join('¦');
-      const lk = [shop, date, tid, code || productCodeOf(p.name), q].join('|'), h = lineHash(lk + '#' + occ(lk)), gk = shop + '|' + date;
+      const tm = col.time >= 0 ? tsKey(cells[col.time]) : '', tid = tm || (col.doc >= 0 && clean(cells[col.doc])) || (col.order >= 0 && clean(cells[col.order])) || cells.join('¦');
+      const cd = code || productCodeOf(p.name), lk = [shop, date, tid, cd, q].join('|'), h = lineHash(lk + '#' + occ(lk)), gk = shop + '|' + date;
       (hashes.get(gk) || hashes.set(gk, []).get(gk)).push(h);
-      if (opt.skip && opt.skip(shop, date, h)) { dup.set(gk, (dup.get(gk) || 0) + 1); return; }
+      let ha = ''; if (tm) { const la = [shop, date, tsKey(cells[col.time], true), cd, q].join('|'), x = lineHash(la + '#' + occA(la)); if (x !== h) { ha = x; (alts.get(gk) || alts.set(gk, []).get(gk)).push(x); } }
+      if (opt.skip && opt.skip(shop, date, h, ha)) { dup.set(gk, (dup.get(gk) || 0) + 1); return; }
     }
     ents.push({ shop, date, key, ord, code, p, left: q, batch, label: p ? p.name : `${code} ${col.name >= 0 ? cells[col.name] || '' : ''}`.trim() });
   });
@@ -3458,7 +3481,7 @@ function parseShopPaste(text, sid, opt = {}) {
   }
   const groups = [...out.values()].sort((x, y) => cmp(x.shop === sid ? '' : x.shop, y.shop === sid ? '' : y.shop) || cmp(x.date, y.date))
     .map(g => ({ shop: g.shop, date: g.date, items: [...g.m.values()].map(x => Object.keys(x.pref).length ? x : { product: x.product, quantity: x.quantity }).sort((a, b) => productOrder(a.product, b.product)) }));
-  return { groups, items: groups.flatMap(g => g.items), skipped, untracked, otherWh, comboN, header: hi >= 0, dateCol: hi >= 0 && col.date >= 0, shopCol: hi >= 0 && (col.wh >= 0 || col.shop >= 0), hashes, dup };
+  return { groups, items: groups.flatMap(g => g.items), skipped, untracked, otherWh, comboN, header: hi >= 0, dateCol: hi >= 0 && col.date >= 0, shopCol: hi >= 0 && (col.wh >= 0 || col.shop >= 0), hashes, alts, dup };
 }
 const shopImportId = (sid, type, date, product) => `imp-${type}-${sid}-${date}-${productCodeOf(product)}`;
 function shopImportRecords(sid, type, date, items, note = '批次匯入') {
