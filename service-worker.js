@@ -2,7 +2,7 @@
    修改網站檔案後，把 CACHE 的版本號加 1；新增檔案時也要加進 ASSETS。
    自動更新（2026-12-02 起）：網站檔案向網路要的時候網址後面加「?sw=版本號」，剛部署時 GitHub Pages 才不會給舊檔；
    App 每 15 分鐘檢查有沒有新版，新版接手後自動重新整理（見 app.js 最後的「自動更新」）。 */
-var CACHE = 'fe-app-v106';
+var CACHE = 'fe-app-v107';
 var NET_TIMEOUT_MS = 4000;
 var ASSETS = [
   './', './index.html', './config.js', './manifest.webmanifest',
