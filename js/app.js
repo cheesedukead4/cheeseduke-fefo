@@ -3460,8 +3460,10 @@ function ordBackPlan(A, list, ok) {
   if (!A || A.local) return res;
   const accs = [...A.put].filter(([, it]) => ok(it.s)).map(([hA, it]) => ({ hA, s: it.s, d: it.d, o: it.o, c: it.c, left: clampQty(it.q - ordAccUsed(A, hA)) })).filter(x => x.left > 0);
   if (!accs.length) return res;
-  const cks = Object.entries(A.ck).filter(([h]) => !A.seen.has(h) && !A.ckPut.has(h)).map(([h, k]) => ({ ...k, h, left: clampQty(k.q - sumQ(Object.values(k.u || {}), v => v)) }))
-    .filter(k => k.left > 0 && accs.some(a => a.s === k.s && a.o === k.o)).sort((a, b) => cmp(a.d, b.d));
+  // 之前記的蛋糕（這次的檔案沒有）＋這次的檔案裡還是一般品的（v108：同一次選了好幾個檔案，前面檔案的蛋糕配後面檔案的配件）
+  const cks = [...Object.entries(A.ck).filter(([h]) => !A.seen.has(h) && !A.ckPut.has(h)).map(([h, k]) => ({ ...k, h, left: clampQty(k.q - sumQ(Object.values(k.u || {}), v => v)) })),
+    ...[...A.ckPut].map(([h, k]) => ({ ...k, h, left: clampQty(k.q) }))]
+    .filter(k => k.left > 0 && ok(k.s) && accs.some(a => a.s === k.s && a.o === k.o)).sort((a, b) => cmp(a.d, b.d));
   if (!cks.length) return res;
   const combos = data.products.filter(x => !x.virtual && !isExcluded(x.name) && productCodeOf(x.name).includes('|')).map(x => ({ p: x, codes: productCodeOf(x.name).toUpperCase().split('|') }));
   const byId = new Map(list.map(r => [r.id, r])), chg = new Map(), recOf = id => chg.get(id) || byId.get(id), who = myName(), at = nowIso();
