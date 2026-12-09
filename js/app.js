@@ -3313,22 +3313,23 @@ function shopAudPlan(sess) {
   let n = shopAudAdj(sess).length;
   const base = (x, q) => ({ id: `saud-${sess.id}-${++n}`, shop: sess.shop, date, product: x.product, quantity: q, batch: x.batch || '', aud: sess.id, phase, seq: nextSeq(), by: who, at });
   const loss = outs.map(o => ({ ...base(o.x, o.q), type: 'loss', ...(o.x.batch ? {} : { unk: true }), note: `盤點盤虧（${sess.date}）` }));
-  // 盤虧扣掉的是哪幾天入貨的（同一個產品的盤盈照這些入貨日，可販售到不變）
-  const L = shopLedger(sess.shop, [...data.shops, ...loss]), src = new Map();
-  for (const r of loss) for (const pt of ((L.outs.get(r.id) || {}).parts || [])) { if (!pt.date) continue; const a = src.get(r.product) || []; a.push({ date: pt.date, q: pt.q }); src.set(r.product, a); }
-  const gain = [];
-  for (const i of ins) {
-    let need = i.q;
-    for (const s of (src.get(i.x.product) || [])) { if (need <= 1e-7) break; if (s.q <= 1e-7) continue; const q = clampQty(Math.min(need, s.q)); s.q = clampQty(s.q - q); need = clampQty(need - q); gain.push({ ...base(i.x, q), type: 'in', sellFrom: s.date, expiryDate: shopExpiryFor(i.x.product, s.date), note: `盤點盤盈（${sess.date}，批號照實盤）` }); }
-    if (need > 1e-7) { let sf = i.x.sellFrom || batchDate(i.x.batch) || date; if (sf > date) sf = date; gain.push({ ...base(i.x, need), type: 'in', sellFrom: sf, expiryDate: shopExpiryFor(i.x.product, sf), note: `盤點盤盈（${sess.date}）` }); }
-  }
+  // 盤虧扣掉的是哪幾天入貨的：① 同一個產品的盤盈照這些入貨日（推定的批號錯、其實是同一批貨），可販售到不變
+  // ② 2026-12-09 起（v104）同一個品號第一段的其他商品（一般品／烙印／組合品之間）盤虧了同一個批號的，當成同一個蛋糕改標，也照那批的入貨日
+  //    （東橋 12/08：6原 帳上 4／實盤 8、射手烙(光芒) 4／1…，6原 總數一樣，只是烙印記錯）
+  const L = shopLedger(sess.shop, [...data.shops, ...loss]), src = [];
+  for (const r of loss) for (const pt of ((L.outs.get(r.id) || {}).parts || [])) { if (pt.date) src.push({ product: r.product, base: baseCode(r.product), batch: r.batch || '', date: pt.date, q: pt.q }); }
+  const gain = [], left = ins.map(i => ({ ...i, need: i.q }));
+  const take = (i, ok, note) => { for (const s of src) { if (i.need <= 1e-7) break; if (s.q <= 1e-7 || !ok(s)) continue; const q = clampQty(Math.min(i.need, s.q)); s.q = clampQty(s.q - q); i.need = clampQty(i.need - q); gain.push({ ...base(i.x, q), type: 'in', sellFrom: s.date, expiryDate: shopExpiryFor(i.x.product, s.date), ...(s.product !== i.x.product ? { relabel: s.product } : {}), note: note(s) }); } };
+  for (const i of left) take(i, s => s.product === i.x.product, () => `盤點盤盈（${sess.date}，批號照實盤）`);
+  for (const i of left) if (i.x.batch) take(i, s => s.product !== i.x.product && s.batch === i.x.batch && s.base === baseCode(i.x.product), s => `盤點盤盈（${sess.date}，從 ${productCodeOf(s.product)} 改標，批號照實盤）`);
+  for (const i of left) if (i.need > 1e-7) { let sf = i.x.sellFrom || batchDate(i.x.batch) || date; if (sf > date) sf = date; gain.push({ ...base(i.x, i.need), type: 'in', sellFrom: sf, expiryDate: shopExpiryFor(i.x.product, sf), note: `盤點盤盈（${sess.date}）` }); }
   return { loss, gain };
 }
 async function shopAudApply(sid) {
   const sess = shopAudSession(sid); if (!sess || !can(shopPerm(sid))) return;
   const { loss, gain } = shopAudPlan(sess); if (!loss.length && !gain.length) { toast('沒有要調整的（每列都盤完、跟帳上不一樣的品項才會調整）'); return; }
-  const li = r => `<li>${esc(productCodeOf(r.product))} ${r.type === 'loss' ? '盤虧 －' : '盤盈 ＋'}${fmt(r.quantity)}　${esc(r.batch || '批號不明')}${r.type === 'in' ? `・可販售到 ${md(shopExpiryFor(r.product, r.sellFrom))}（入貨日 ${md(r.sellFrom)}）` : ''}</li>`;
-  if (!await modal({ title: '套用盤點結果', ok: '套用', html: `<p>會新增 ${loss.length + gain.length} 筆調整（記在 ${esc(sess.date)} ${sess.phase === 'start' ? '最一開始' : '最後'}），讓帳上照實盤：</p><ul>${[...loss, ...gain].map(li).join('')}</ul><p class="modal-note">同一個產品有少有多（批號推定錯、其實是同一批貨）的，多的照扣掉的那幾批的入貨日，可販售到不變；真的多出來的用實盤時填的入貨日，沒填就用批號的製造日期（保守）。之後可以按「取消這張的調整」還原。</p>` })) return;
+  const li = r => `<li>${esc(productCodeOf(r.product))} ${r.type === 'loss' ? '盤虧 －' : '盤盈 ＋'}${fmt(r.quantity)}　${esc(r.batch || '批號不明')}${r.type === 'in' ? `・可販售到 ${md(shopExpiryFor(r.product, r.sellFrom))}（入貨日 ${md(r.sellFrom)}${r.relabel ? `，從 ${esc(productCodeOf(r.relabel))} 改標` : ''}）` : ''}</li>`;
+  if (!await modal({ title: '套用盤點結果', ok: '套用', html: `<p>會新增 ${loss.length + gain.length} 筆調整（記在 ${esc(sess.date)} ${sess.phase === 'start' ? '最一開始' : '最後'}），讓帳上照實盤：</p><ul>${[...loss, ...gain].map(li).join('')}</ul><p class="modal-note">同一個產品有少有多（批號推定錯、其實是同一批貨）的，多的照扣掉的那幾批的入貨日，可販售到不變；同一個品號第一段的其他商品（一般品、烙印之間）少了同一個批號的，當成改標，也照那批的入貨日；真的多出來的用實盤時填的入貨日，沒填就用批號的製造日期（保守）。之後可以按「取消這張的調整」還原。</p>` })) return;
   act(() => { FEStore.saveMany('shop', [...loss, ...gain]); FEStore.save('audit', { ...sess, appliedAt: Date.now(), appliedBy: myName(), ...stampEdit() }); toast(`已套用：盤虧 ${loss.length} 筆、盤盈 ${gain.length} 筆，帳上已跟實盤一致`); });
 }
 // 歸零重來：盤點日以前的門市紀錄全部不算，實盤的每個批號記成期初（入貨，first＋aud），隔天起照常記（2026-11-24 起）
