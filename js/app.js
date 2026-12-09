@@ -710,7 +710,7 @@ function txReconData(ledger, day) {
   for (const r of data.shops) if (r.type === 'in' && String(r.id).startsWith('pt-in-') && shopFrom(r) === day) { const x = g(baseCode(r.product)); x.shop = clampQty(x.shop + r.quantity); }
   const rows = [...by.values()].map(x => { const detQ = sumQ(Object.values(x.det), v => v); return { ...x, detQ, gap: clampQty(x.req - detQ - (hasAdj ? x.adj : x.shop)) }; }).sort((a, b) => productOrder(a.code, b.code));
   // 照開單日扣的日子（TX_OPEN_FROM 起）只要那天開單的明細；以前照排單日的要那天和隔天開單的都匯入
-  const byTx = day >= TX_OPEN_FROM, txDays = new Set(data.txbs.map(t => t.tx)), due = (byTx ? [day] : [day, addDays(day, 1)]).filter(t => !txDays.has(t));
+  const byTx = day >= TX_OPEN_FROM, txDays = new Set(data.txbs.map(t => t.tx)), due = (byTx ? [day] : [day, addDays(day, 1)]).filter(t => !txDays.has(t) && !txNoneOn(t));
   return { recs, unm, rows, full: !due.length, due, hasAdj, byTx };
 }
 function renderTxRecon(ledger, day) {
@@ -748,6 +748,8 @@ const WEEK = ['週日', '週一', '週二', '週三', '週四', '週五', '週�
 let dashDue = { stock: 0, semi: 0, expired: 0 };
 const shopAlertN = {};
 const sysMark = d => FEStore.get('settings', 'sys-' + d);
+// 交易明細表匯過、那天總公司沒有開單（例如週末：檔案裡只有門市的列或運費）：記在 imk-日期 的 hqNone（2026-12-09 起），每日檢查標「沒有開單」、不算沒匯
+const txNoneOn = d => { const r = FEStore.get('settings', 'imk-' + d); return !!(r && r.hqNone); };
 // 門市入庫單對揀貨總表的排單（每個品號第一段）：picks／recvs＝{ 日期: { 品號: 數量 } }。入庫照日期先後，先補最早還沒收齊的排單（入庫日前 2 天到當天），
 // 一天的排單可以分好幾張入庫單收。回傳 need（排單還沒收到的）、surplus（入庫單多出來的＝揀貨總表沒有）、used（每個入庫日補了哪幾天的排單）
 // 晚到的入庫（2026-12-08 起）：補完入庫日前 2 天到當天的排單還多的，再補入庫日前 3～RECV_LATE 天還沒收齊的排單（早的先），
@@ -813,7 +815,7 @@ function renderDailyCheck(today, ledger) {
     // 之後的日子有總表資料、這天沒有＝那天總表沒有數字（例如公休；API 一次讀 14 天，有的話會一起帶入）
     const c1 = portal.has(d) ? B('已同步', 'ok') : d < lastPortal ? B('沒有資料', 'other', '這天總表沒有數字（例如公休）') : flag(B('沒同步', 'due', `這天還沒有從入口網站帶入生產、出貨。App 每 ${PORTAL_AUTO_MIN} 分鐘會自動用入口網站 API 同步（一次讀最近 14 天）；要馬上同步，到「入口網站同步」按「立即同步」`), true);
     const early = d < repStart, mk = sysMark(d);
-    const c2 = link('allocations', d, txDays.has(d) ? B('已匯入', 'ok') : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 開單的交易明細表還沒匯入（按「匯入系統報表」）`), true));
+    const c2 = link('allocations', d, txDays.has(d) ? B('已匯入', 'ok') : txNoneOn(d) ? B('沒有開單', 'other', `${md(d)} 的交易明細表匯過，總公司那天沒有開單（檔案裡只有門市的列或運費），不用處理`) : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 開單的交易明細表還沒匯入（按「匯入系統報表」）`), true));
     const c3 = markHq(mk) ? B('已匯入', 'ok') : mk ? flag(B('門市已上傳', 'due', `${SHOPS.filter(s => markCovers(mk, s.id)).map(s => s.name).join('、')} 自己上傳過 ${md(d)} 的調整明細表；總公司還沒匯入全部（生產、出庫和其他門市），按「匯入系統報表」`), true) : early ? B('—', 'other', '還沒開始用系統報表') : flag(B('沒匯', 'due', `${md(d)} 的調整明細表還沒匯入（按「匯入系統報表」）`), true);
     // 總公司核對（這天：TX_OPEN_FROM 起是開單日，以前是排單日）
     // 照開單日扣的日子：隔天才開單的訂單算在隔天，「差」和「批號對不上」常常是日子錯開，只當參考、不算要處理
@@ -894,9 +896,11 @@ function parseTxDetail(text, fallbackDate) {
   if (hi < 0) throw Error('找不到標題列：要有「品號」和「數量」欄');
   if (col.batch < 0) throw Error('找不到「批號」欄');
   if (col.date < 0 && !isDate(fallbackDate)) throw Error('檔案沒有日期欄，請選開單日期');
-  const pf = portalPrefixes(), out = [], skip = { wh: 0, other: 0, bad: 0 };
+  const pf = portalPrefixes(), out = [], skip = { wh: 0, other: 0, bad: 0 }, days = new Set();
   rows.slice(hi + 1).forEach(cells => {
     if (cells.some(c => /^(合計|小計|總計|total)/i.test(c))) return;
+    // 檔案包含哪幾天（所有倉庫、所有品號都算）：總公司那天沒有開單時，每日檢查標「沒有開單」（2026-12-09 起）
+    if (col.date >= 0) { const d0 = parseCellDate(cells[col.date]); if (d0) days.add(d0); }
     if (col.wh >= 0 && String(cells[col.wh] || '').replace(/^0+(?=\d)/, '') !== POS_HQ) { skip.wh++; return; }
     const code = clean(cells[col.code]).toUpperCase(); if (!code) return;
     if (!pf.includes(codePrefix(code))) { skip.other++; return; }
@@ -904,7 +908,7 @@ function parseTxDetail(text, fallbackDate) {
     if (!(q > 0) || q >= 1e7 || !date) { skip.bad++; return; }
     out.push({ code: code.split('|')[0], q, batch: cleanBatch(cells[col.batch]), tx: date, order: col.order >= 0 ? orderNo(cells[col.order]) : '' });
   });
-  return { rows: out, skip, hasWh: col.wh >= 0, hasOrder: col.order >= 0 };
+  return { rows: out, skip, hasWh: col.wh >= 0, hasOrder: col.order >= 0, days: [...days].sort() };
 }
 // 這一列是哪一天揀貨的：cands＝這張訂單出現在哪幾天的排單（沒勾刪單）
 function txPickDay(row, cands) {
@@ -943,7 +947,7 @@ async function txBuild(r) {
 function txGaps(extra = []) {
   const have = new Set([...data.txbs.map(t => t.tx), ...extra]), ds = [...have].sort(); if (!ds.length) return [];
   const ship = new Set(data.movements.filter(m => m.type === 'shipment').map(m => m.date)), out = [];
-  for (let d = ds[0]; d < ds[ds.length - 1]; d = addDays(d, 1)) if (!have.has(d) && ship.has(d)) out.push(d);
+  for (let d = ds[0]; d < ds[ds.length - 1]; d = addDays(d, 1)) if (!have.has(d) && ship.has(d) && !txNoneOn(d)) out.push(d);
   return out;
 }
 const txGapNote = gaps => gaps.length ? `還沒匯 ${gaps.map(md).join('、')} 開單的交易明細：${gaps.map(d => `${md(addDays(d, -1))}、${md(d)}`).join('；')} 排單的核對會不完整，可能出現假的「批號對不上」，有的話請一起匯入` : '';
@@ -1320,6 +1324,8 @@ async function sysImportStep2(files, scope = '') {
   const hqRows = scope || files.redo ? [] : txFiles.flatMap(f => f.hq.rows);
   if (hqRows.length && can('ship')) { try { P = await txBuild({ rows: hqRows, hasOrder: txFiles.some(f => f.hq.hasOrder) }); } catch (e) { txErr = e.message; } }
   let RM = null; if (!scope && !files.redo && can('ship')) { try { RM = await txRematchPlan(P ? P.txs : []); } catch (e) { RM = null; } }
+  // 檔案包含、但總公司沒有開單的日子（2026-12-09 起）：記下來，每日檢查改標「沒有開單」，不會一直顯示「沒匯」（12/05 總公司只有一列運費、12/06 週日沒有開單）
+  const txNone = !scope && !files.redo && can('ship') && !txErr ? [...new Set(txFiles.flatMap(f => (f.hq && f.hq.days) || []))].filter(d => d < TODAY() && !hqRows.some(x => x.tx === d) && !data.txbs.some(t => t.tx === d) && !txNoneOn(d)).sort() : [];
   const sStart = shopStartDate();
   // 門市帳起算日以前的列不記代號（本來就不匯入）；沒有這間門市權限的、門市上傳時其他門市的列不匯入
   // 重算（2026-12-07 起）：這次的檔案包含這間門市這天帶入過的全部列（例如總公司隔天匯入全部、或重新匯入那天完整的交易明細表），
@@ -1382,6 +1388,7 @@ async function sysImportStep2(files, scope = '') {
   const html = [
     dupTxt ? `<div class="notice">門市上傳過、或之前匯過的列<strong>不會再帶入</strong>：${esc(dupTxt)}。沒帶入過的才加上去。</div>` : '',
     hqRows.length ? sec('總公司出貨批號（交易明細・倉庫 1）', !can('ship') ? '<p class="modal-note">你沒有「出貨」權限，總公司的部分不會匯入。</p>' : txErr ? `<div class="notice warning">${esc(txErr)}；總公司的部分這次不會匯入。</div>` : txPreviewHtml(P, RM)) : (RM && RM.n ? sec('之前對不到排單表的交易明細', `<p class="modal-note"><strong>這次對到了 ${fmt(RM.q)} 個</strong>：${esc(RM.list.slice(0, 6).join('、'))}，會改成那天的批號。</p>`) : ''),
+    txNone.length ? `<p class="modal-note">${esc(txNone.map(md).join('、'))} 總公司沒有開單（檔案裡只有門市的列或運費），營運總覽的每日檢查會標「沒有開單」，不算沒匯。</p>` : '',
     oldN.size ? `<div class="notice warning">門市上傳只帶入今天和昨天（${md(oldCut)} 起）的資料：檔案裡 ${esc([...oldN.keys()].sort().map(md).join('、'))} 的列不匯入。之前的日子要重匯，請總公司用「匯入系統報表」。</div>` : '',
     saleRows.length || salesBefore.length ? sec(`門市銷售（交易明細・倉庫 ${esc(SHOPS.map(s => s.pos).join('、'))}）`, `${over.size ? `<div class="notice warning"><strong>這次的檔案跟之前帶入的列對不上</strong>（同一天用不同的匯出方式上傳），照數量判斷，不會重複扣：${esc([...over].map(([k, o]) => { const [sid, d] = k.split('|'); return `${shopName(sid)} ${md(d)} 之前帶入 ${fmt(o.had)} 個、檔案整天 ${fmt(o.full)} 個 → ${o.act === 'redo' ? '照這次的檔案取代' : '檔案比之前帶入的少，不加上去'}`; }).join('；'))}</div>` : ''}${saleRows.length ? `<div class="table-scroll">${table(['門市', '日期', '品項#', '這次加上去#', '帶入過略過（列）#', '缺口#', '方式'], saleRows, '')}</div>` : ''}${salesBefore.length ? `<p class="modal-note">${esc([...new Set(salesBefore.map(g => md(g.date)))].join('、'))} 在門市帳起算日（${md(sStart)}）以前，不匯入。</p>` : ''}<p class="modal-note">${files.redo && !scope ? '<strong>重算</strong>：檔案裡每一天都照這次的檔案<strong>取代</strong>上次匯入的數字（總公司出貨批號不動）。' : '帶入過的列略過、沒帶入過的加上去；檔案包含這天帶入過的全部列（例如隔天匯入完整的檔案）、或之前用舊版匯入的日子，照這次的檔案<strong>取代</strong>上次的數字。'}先扣 POS 上的批號，門市沒有那個批號才照先到期先扣。只扣門市自己的帳，跟總公司無關。</p>`) : '',
     wasteRows.length ? sec('門市耗損（調整明細，記成報廢）', `<div class="table-scroll">${table(['門市', '日期', '這次加上去', '缺口#', '方式'], wasteRows, '')}</div><p class="modal-note">員工摔壞、已過效期等，照先到期先扣（過期的也扣得到）。</p>`) : '',
@@ -1394,7 +1401,7 @@ async function sysImportStep2(files, scope = '') {
     other.size ? `<p class="modal-note">不匯入庫存：${esc([...other].map(([k, q]) => `${k} ${fmt(q)} 個`).join('、'))}${scope ? '' : '（總公司的增減照總表；總公司的出庫、領取會列在交易明細核對表的「調整單」欄，跟總表一起核對）'}。</p>` : ''
   ].join('');
   const adjDates = [...covDays].sort();
-  const willSave = xferRecs.length > 0 || !!(P && can('ship')) || planned.length > 0 || adjDates.length > 0 || !!(RM && RM.n) || adjInRecs.length > 0 || adjInDrop.length > 0 || shortRecs.length > 0 || shortDrop.length > 0;
+  const willSave = txNone.length > 0 || xferRecs.length > 0 || !!(P && can('ship')) || planned.length > 0 || adjDates.length > 0 || !!(RM && RM.n) || adjInRecs.length > 0 || adjInDrop.length > 0 || shortRecs.length > 0 || shortDrop.length > 0;
   const ok = await modal({ title: S ? '門市報表：匯入預覽' : '匯入系統報表：預覽', ok: willSave ? '匯入' : '關閉', wide: true, html: html || (dupTxt ? '<p>都帶入過了，這次沒有新的資料。</p>' : '<p>沒有可以匯入的資料。</p>'), collect: () => true });
   if (!ok || !willSave) return;
   act(() => {
@@ -1440,6 +1447,8 @@ async function sysImportStep2(files, scope = '') {
     }
     // 之前當成入庫單帶入過、這次對到調出的列：從入庫的代號拿掉（下次匯入不會再扣一次）
     for (const f of recvFix) { const o = imk.get(f.d) || { ...(FEStore.get('settings', 'imk-' + f.d) || { id: 'imk-' + f.d, date: f.d }) }, a = o.recv && o.recv[f.sid]; if (Array.isArray(a)) { o.recv = { ...o.recv, [f.sid]: a.filter(h => h !== f.h) }; o.at = at; imk.set(f.d, o); } }
+    for (const d of txNone) { const o = imk.get(d) || { ...(FEStore.get('settings', 'imk-' + d) || { id: 'imk-' + d, date: d }) }; o.hqNone = at; o.at = at; imk.set(d, o); }
+    if (txNone.length) parts.push(`${txNone.map(md).join('、')} 總公司沒有開單`);
     if (imk.size) FEStore.saveMany('settings', [...imk.values()]);
     const gaps = P ? txGaps() : [];
     toast(`已匯入：${parts.join('；') || '沒有新的資料'}${dupTxt ? `（帶入過的略過：${dupTxt}）` : ''}${gaps.length ? `。注意：${txGapNote(gaps)}` : ''}`, !!gaps.length, gaps.length ? 14000 : 9000);
@@ -1478,7 +1487,7 @@ function renderBanner() {
   { const m = portalMeta(), bv = Number(m.bv) || (Number(m.jN) > 0 ? PORTAL_BM_V : 0); if (window.FEAuth && FEAuth.user() && canPortal() && m.at && bv < PORTAL_BM_V) b.push(`<div class="banner bad">上次入口網站同步（${new Date(m.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${m.by ? '，' + esc(m.by) : ''}）用的是<strong>舊版書籤</strong>，總表的「實際生產」（全現貨模式的當天生產）<strong>沒有帶入</strong>，當天生產會少算。請到「入口網站同步」頁把「同步生產與出貨」按鈕重新拖到書籤列（取代舊的），再同步一次。<a class="btn small" href="#portal" data-view="portal">前往入口網站同步</a></div>`); }
   { const y = addDays(TODAY(), -1), rs = sysRepStart();
     if (window.FEAuth && FEAuth.user() && can('ship') && st.loaded && rs && y >= rs && data.movements.some(m => m.type === 'shipment' && m.date === y)) {
-      const miss = [data.txbs.some(x => x.tx === y) ? '' : '交易明細表', markHq(sysMark(y)) ? '' : '調整明細表'].filter(Boolean);
+      const miss = [data.txbs.some(x => x.tx === y) || txNoneOn(y) ? '' : '交易明細表', markHq(sysMark(y)) ? '' : '調整明細表'].filter(Boolean);
       if (miss.length) b.push(`<div class="banner warn">昨天（${md(y)}）的${miss.join('和')}還沒匯入：每天早上匯入前一天的，總公司批號和門市帳才會完整。<button class="btn small" type="button" data-action="sys-import">匯入系統報表</button></div>`);
     } }
   if (window.FEAuth && FEAuth.user() && !isAdmin() && !PERMS.some(p => can(p.id))) b.push('<div class="banner">你目前只能查看與下載資料。需要登錄生產、出貨或修改設定的話，請找管理員開權限。</div>');
