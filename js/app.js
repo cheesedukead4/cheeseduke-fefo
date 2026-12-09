@@ -3490,23 +3490,29 @@ function parseShopPaste(text, sid, opt = {}) {
   if (hi >= 0) {
     const combos = data.products.filter(x => !x.virtual && !isExcluded(x.name) && productCodeOf(x.name).includes('|')).map(x => ({ p: x, codes: productCodeOf(x.name).toUpperCase().split('|') }));
     const byTxn = new Map(); for (const e of ents) { const k = `${e.shop}|${e.date}|${e.key}`; byTxn.set(k, [...(byTxn.get(k) || []), e]); }
-    for (const g of byTxn.values()) for (const c of combos) {
-      const { shop, date, ord } = g[0];
-      if (!g.some(e => e.code === c.codes[0] && e.left > 0)) continue;
-      const ins = data.shops.filter(r => r.shop === shop && r.type === 'in' && r.product === c.p.name && (!date || r.date <= date));
-      if (!ins.length) continue; // 門市沒收過這個組合品
-      // 把 POS 這張單上的品號組回組合品（每個品號各扣 n 個，第一段的批號帶到組合品），最多 cap 個
-      const grab = (need, cap) => {
+    for (const g of byTxn.values()) {
+      const { shop, date, ord } = g[0], elig = [];
+      // 把 POS 這張單上的品號組回組合品（每個品號各扣 n 個，第一段的批號帶到組合品），最多 cap 個；回傳組了幾個
+      const grab = (c, need, cap) => {
         const got = need.map(cd => g.filter(e => e.code === cd && e.left > 0));
-        if (!got.length || got.some(a => !a.length)) return;
-        const n = Math.min(cap, ...got.map(a => sumQ(a, e => e.left))); if (!(n > 0)) return;
+        if (!got.length || got.some(a => !a.length)) return 0;
+        const n = Math.min(cap, ...got.map(a => sumQ(a, e => e.left))); if (!(n > 0)) return 0;
         got.forEach((a, k) => { let left = n; for (const e of a) { const t = clampQty(Math.min(e.left, left)); e.left = clampQty(e.left - t); left = clampQty(left - t); if (k === 0) add(shop, date, c.p, t, e.batch); } });
         comboN = clampQty(comboN + n);
+        return n;
       };
-      // 1) 揀貨總表這張訂單有寄這個組合品來：組到寄來的數量；POS 上沒有的配件（盒子、腰帶）不用對
-      if (ord && ins.some(r => r.orders)) { const cap = sumQ(ins, r => (r.orders && r.orders[ord]) || 0); if (cap > 0) grab(c.codes.filter(cd => g.some(e => e.code === cd)), cap); }
-      // 2) 其他（現場買、門市預留、訂單沒寄這個組合品）：POS 這張單上組合品的品號都有就組合（2026-12-07 起，不管有沒有訂單單號）
-      grab(c.codes, Infinity);
+      for (const c of combos) {
+        if (!g.some(e => e.code === c.codes[0] && e.left > 0)) continue;
+        const ins = data.shops.filter(r => r.shop === shop && r.type === 'in' && r.product === c.p.name && (!date || r.date <= date));
+        if (!ins.length) continue; // 門市沒收過這個組合品
+        // 1) 揀貨總表這張訂單有寄這個組合品來：組到寄來的數量；POS 上沒有的配件（盒子、腰帶）不用對
+        if (ord && ins.some(r => r.orders)) { const cap = sumQ(ins, r => (r.orders && r.orders[ord]) || 0); if (cap > 0) grab(c, c.codes.filter(cd => g.some(e => e.code === cd)), cap); }
+        elig.push(c);
+      }
+      // 2) 其他（現場買、門市預留、訂單沒寄這個組合品）：POS 這張單上組合品的品號都有就組合（2026-12-07 起，不管有沒有訂單單號）。
+      //    2026-12-09 起（v105）一次一個輪流組：好幾個組合品共用同一個配件（小原／小朱／小藍 都用 YC-09 腰帶）時平均分，
+      //    之前照產品清單順序先給第一個（東橋 12/03 小原×2、小朱×2、小藍×2＋腰帶×3＝集齊 1 組，被組成小原|腰帶 2、小朱|腰帶 1）
+      for (let more = true; more;) { more = false; for (const c of elig) if (grab(c, c.codes, 1) > 0) more = true; }
     }
   }
   for (const e of ents) {
