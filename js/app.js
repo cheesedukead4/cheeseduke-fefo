@@ -3430,6 +3430,9 @@ function tsKey(v, legacy = false) {
 // 但只看這次的檔案）；先刷蛋糕、之後另一次匯入才刷配件的，蛋糕記在同一份的 cakes（蛋糕那一列的代號 → { s, d, o, c, q 算成一般品的數量, b 批號, pn 一般品, u: { 配件代號: 組了幾個 } }），
 // 配件匯入時回頭把那天的一般品改成組合品（ordBackPlan）
 const ORD_DAYS = 60;
+// 盒子＝配件（2026-12-14 起，v109）：POS 刷了盒子（刷碼）就當成有這麼多配件，門市沒刷配件也照組。13PK14 Hello Kitty 小小 3 入盒＝小原、小朱、小藍各 1 個＋3 條 YC-09 腰帶
+// （12/01～12/08 刷了盒子的 18 張單：14 張也刷了 3 條腰帶，4 張只刷盒子）
+const BOX_ACC = { '13PK14': { code: 'YC-09', per: 3 } };
 function ordAccCtx() { const items = {}, ck = {}; for (const sh of SHOPS) { const r = FEStore.get('settings', 'ordacc-' + sh.id) || {}; Object.assign(items, r.items || {}); Object.assign(ck, r.cakes || {}); } return { items, ck, put: new Map(), use: new Map(), seen: new Set(), ckPut: new Map(), ckUse: new Map(), n: 0 }; }
 const ordAccLocal = () => ({ items: {}, ck: {}, put: new Map(), use: new Map(), seen: new Set(), ckPut: new Map(), ckUse: new Map(), n: 0, local: true });
 // 配件已經組了幾個：之前記的（蛋糕不在這次的檔案裡）＋這次組的
@@ -3567,7 +3570,9 @@ function parseShopPaste(text, sid, opt = {}) {
     const combos = data.products.filter(x => !x.virtual && !isExcluded(x.name) && productCodeOf(x.name).includes('|')).map(x => ({ p: x, codes: productCodeOf(x.name).toUpperCase().split('|') }));
     const byTxn = new Map(); for (const e of ents) { const k = `${e.shop}|${e.date}|${e.key}`; byTxn.set(k, [...(byTxn.get(k) || []), e]); }
     for (const g of byTxn.values()) {
-      const { shop, date, ord } = g[0], elig = [];
+      const { shop, date, ord, key } = g[0], elig = [];
+      // 盒子換成配件（v109）：這張單盒子數×per 比 POS 刷的配件多，就補上不夠的（只在這張單裡用，不記成 POS 的列）
+      for (const [bx, a] of Object.entries(BOX_ACC)) { const nb = sumQ(g.filter(e => e.code === bx), e => e.left), extra = clampQty(nb * a.per - sumQ(g.filter(e => e.code === a.code), e => e.left)); if (extra > 0) g.push({ shop, date, key, ord, code: a.code, p: null, left: extra, h: '', batch: '', box: bx, label: '' }); }
       // 把 POS 這張單上的品號組回組合品（每個品號各扣 n 個，第一段的批號帶到組合品），最多 cap 個；回傳組了幾個
       const grab = (c, need, cap) => {
         const got = need.map(cd => g.filter(e => e.code === cd && e.left > 0));
