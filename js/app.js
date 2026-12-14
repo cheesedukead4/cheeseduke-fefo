@@ -1219,14 +1219,14 @@ async function sysImportStep2(files, scope = '') {
         for (const p of used) if (canStoreOut(s.id) && !data.shops.some(r => r.shop === s.id && r.type === 'in' && r.date === p && String(r.id).startsWith('pt-in-'))) fill.add(p);
         recvRes.push({ sid: s.id, date: d, q: sumQ(Object.values(recv.get(s.id + '|' + d)), v => v), used, found: [], unfound: [], short: [] });
       }
-      ctx.push({ s, mine, recvs, hqRows });
+      ctx.push({ s, mine, recvs, hqRows, apiPicks: picks, usedP: new Set(mine.flatMap(d => [...(M.used[d] || [])])) });
     }
   }
   // 對到的排單日 App 還沒有門市入貨（例如那天忘了同步）→ 先從揀貨總表帶入（門市銷售的組合品要用到入貨的訂單單號）
   const fillDays = [...fill].sort();
   if (fillDays.length) { await syncStoreOut(fillDays, { quiet: true }); rebuild(); }
   // 第二輪：照 App 實際的門市入貨（揀貨總表帶入的、門市手動登錄的；這次要重算的補記不算）對入庫單，以入庫單為準：多收補記、少收扣回
-  for (const { s, mine, recvs, hqRows } of ctx) {
+  for (const { s, mine, recvs, hqRows, apiPicks, usedP } of ctx) {
     const rs = shopReset(s.id), cut = rs ? rs.cut : '', planAll = shopBatchPlan();
     // 晚到的入庫（2026-12-08 起）：入庫最晚補到排單後 RECV_LATE 天，這次檔案的入庫日前後的入庫單都要算進來（之前匯過的存在 sys-日期；
     // 例如重匯比較早的日子，之後晚到的入庫也要算）。排單從 lo 起算：lo 往後 RECV_LATE 天內的排單可能補到 lo 以前的排單該用的入庫，
@@ -1239,9 +1239,19 @@ async function sysImportStep2(files, scope = '') {
       if (cut && r.date <= cut) { carry.push({ day: r.date, product: r.product, left: r.quantity, parts: (planAll.get(r.id) || []).map(x => ({ ...x })) }); continue; } // 歸零前排單的：入庫在歸零後的才算（照入庫日）
       const c = baseCode(r.product), m = picks[r.date] = picks[r.date] || {}; m[c] = clampQty((m[c] || 0) + r.quantity);
     }
+    // 對到的排單日 App 還是沒有這間門市的入貨（匯入的帳號沒有這間門市的權限、不能補帶，或補帶失敗）→ 先照入口網站的出庫量核對入庫單，
+    // 不記成多收、也不判斷少收（2026-12-14 起，v110）。之前 12/12 京站帳號匯入三家門市的調整明細表，A11、東橋 12/11 的入庫單整批記成
+    // 「品項待確認」，12/14 總公司同步帶入 12/11 的門市入貨後就重複了（A11 163 個、東橋 203 個）
+    const virt = new Set();
+    for (const P of usedP) {
+      if (P < lo || P > hi || !apiPicks[P] || (cut && P <= cut) || data.shops.some(r => r.shop === s.id && r.type === 'in' && r.date === P && String(r.id).startsWith('pt-in-'))) continue;
+      virt.add(P); const m = picks[P] = picks[P] || {};
+      for (const [c, q] of Object.entries(apiPicks[P])) m[c] = clampQty((m[c] || 0) + q);
+    }
     const M = recvMatch(picks, recvs);
     for (const d of mine) {
       const rr = recvRes.find(x => x.sid === s.id && x.date === d), sur = M.surplus[d] || {};
+      rr.virt = [...virt];
       if (cut && d <= cut) { rr.used = []; rr.beforeReset = true; continue; }
       for (const [c, q] of Object.entries(sur)) {
         let left = q;
@@ -1265,7 +1275,7 @@ async function sysImportStep2(files, scope = '') {
     // 少收：排單日 P、P＋1、P＋2 這間門市的調整明細表都匯了（那天門市沒有入庫單也算），P 還沒收齊的
     // 晚到的入庫補回排單以後，之前記的入庫少收在這裡重新判斷（沒有少收就刪掉，shortDrop）
     for (const P of Object.keys(picks)) {
-      if (P < evalFrom || ![P, addDays(P, 1), addDays(P, 2)].every(x => covered(s.id, x))) continue;
+      if (virt.has(P) || P < evalFrom || ![P, addDays(P, 1), addDays(P, 2)].every(x => covered(s.id, x))) continue;
       shortEval.push({ sid: s.id, date: P });
       for (const [c, q] of Object.entries(M.need[P] || {})) if (q > 1e-7) shortIn.push({ sid: s.id, date: P, code: c, q });
     }
@@ -1379,7 +1389,7 @@ async function sysImportStep2(files, scope = '') {
   const adjRowsOf = type => planned.filter(g => g.type === type).map(g => { const sh = shortOf(g); return `<tr>${td(esc(shopName(g.shop)))}${tdm(g.date)}${td(esc(g.items.map(i => `${i.product} ×${fmt(i.quantity)}`).join('、')))}<td class="num">${sh ? badge(fmt(sh), 'bad') : '—'}</td>${td(modeB([g], 0))}</tr>`; });
   const wasteRows = adjRowsOf('waste'), takeRows = adjRowsOf('take');
   const xferRows = xferRecs.filter(r => r.type === 'xout').map(r => { const sh = ((Ls.get(r.shop).outs.get(r.id)) || {}).short || 0, i = xferRecs.find(y => y.type === 'in' && y.xout === r.id) || data.shops.find(y => y.type === 'in' && y.xout === r.id); return `<tr>${td(esc(shopName(r.shop)))}${tdm(r.date)}${td(esc(r.product))}<td class="num">${fmt(r.quantity)}</td>${td(r.xto ? esc(`${shopName(r.xto)}（${md(r.xtoDate || (i && i.date) || r.date)}）`) : badge('還沒對到調入', 'other'))}${td(r.pref ? `<span class="mono">${esc(Object.entries(r.pref).map(([b, q]) => `${b}×${fmt(q)}`).join('、'))}</span>` : '—')}<td class="num">${sh ? badge(fmt(sh), 'bad') : '—'}</td></tr>`; });
-  const recvRows = recvRes.map(x => `<tr>${td(esc(shopName(x.sid)))}${tdm(x.date)}<td class="num">${fmt(x.q)}</td>${td(x.used.length ? x.used.map(p => md(p) + ' 排單').join('、') + (fillDays.some(p => x.used.includes(p)) ? '（剛從揀貨總表補帶入）' : '') : '—')}${td([x.beforeReset ? badge('盤點歸零前，不算', 'other') : '', (x.found || []).length ? badge('記成入貨', 'due') + ' ' + esc(x.found.map(f => f.carry ? `${f.product}×${fmt(f.q)}（${md(f.carry)} 排單、盤點後才入庫）` : `${f.product}×${fmt(f.q)}（${md(f.date)} 排單）`).join('、')) : '', (x.unfound || []).length ? badge('品項待確認', 'due') + ' ' + esc(x.unfound.map(([c, q]) => `${c}×${fmt(q)}`).join('、')) : ''].filter(Boolean).join(' ') || badge('都在排單裡', 'ok'))}${td(x.short && x.short.length ? esc(x.short.slice(0, 6).join('、')) : '—')}</tr>`);
+  const recvRows = recvRes.map(x => `<tr>${td(esc(shopName(x.sid)))}${tdm(x.date)}<td class="num">${fmt(x.q)}</td>${td(x.used.length ? x.used.map(p => md(p) + ' 排單').join('、') + (fillDays.some(p => x.used.includes(p) && !(x.virt || []).includes(p)) ? '（剛從揀貨總表補帶入）' : '') + ((x.virt || []).some(p => x.used.includes(p)) ? `（${x.virt.filter(p => x.used.includes(p)).map(md).join('、')} 的門市入貨 App 還沒有：先照入口網站的出庫量核對，總公司同步後就會帶入）` : '') : '—')}${td([x.beforeReset ? badge('盤點歸零前，不算', 'other') : '', (x.found || []).length ? badge('記成入貨', 'due') + ' ' + esc(x.found.map(f => f.carry ? `${f.product}×${fmt(f.q)}（${md(f.carry)} 排單、盤點後才入庫）` : `${f.product}×${fmt(f.q)}（${md(f.date)} 排單）`).join('、')) : '', (x.unfound || []).length ? badge('品項待確認', 'due') + ' ' + esc(x.unfound.map(([c, q]) => `${c}×${fmt(q)}`).join('、')) : ''].filter(Boolean).join(' ') || badge('都在排單裡', 'ok'))}${td(x.short && x.short.length ? esc(x.short.slice(0, 6).join('、')) : '—')}</tr>`);
   const prodRows = prodRes.map(x => `<tr>${tdm(x.d)}<td class="num">${x.n}</td>${td(!x.synced ? badge('總表還沒同步這天', 'due') : !x.diff.length ? badge('全部一致', 'ok') : badge(`${x.diff.length} 項不同`, 'due') + ' ' + esc(x.diff.slice(0, 8).map(([c, a, b]) => `${c} 系統 ${fmt(a)}／總表 ${fmt(b)}`).join('、')))}</tr>`);
   // 帶入過、這次略過的列
   const dupTxt = [['sale|', '銷售'], ['take|', '領取'], ['waste|', '耗損'], ['recv|', '入庫']].map(([p, lab]) => { const n = dupSum(p); return n ? `${lab} ${n} 列` : ''; }).filter(Boolean).join('、');
