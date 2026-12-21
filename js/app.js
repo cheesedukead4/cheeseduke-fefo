@@ -239,9 +239,11 @@ function sellStatus(name, expiry, today) {
   const warn = d <= s.days - s.warnFrom, n = s.days - d;
   return { label: `${n >= 1 ? `第 ${n} 天・` : ''}剩 ${d} 天`, cls: warn ? 'critical' : 'ok', d, warn };
 }
-// 門市畫面效期看隔天（2026-12-06）：門市下班時看隔天的，所以第幾天、剩幾天、快到期、已過期都照「明天」算（可販售到哪天不變）。
-// 例：第 10 天下班時看到的是第 11 天。今天是最後一天的＝明天就不能賣，標「今天最後一天（明天下架）」、算進已過期（下班時下架）
-function shopSellStat(name, expiry, today) {
+// 門市畫面的天數（2026-12-21 起，v111）：平常照「今天」算第幾天、剩幾天、快到期、已過期；晚班按「晚班看隔天即期」（shopNextDay）
+// 才照「明天」算（可販售到哪天不變）。12/06～12/20 是一律照明天算，平常看到的天數多 1 天。
+// 看隔天時：第 10 天下班時看到的是第 11 天；今天是最後一天的＝明天就不能賣，標「今天最後一天（明天下架）」、算進已過期（下班時下架）
+function shopSellStat(name, expiry, today, next = false) {
+  if (!next) return sellStatus(name, expiry, today);
   const st = sellStatus(name, expiry, addDays(today, 1));
   if (expiry === today) return { ...st, label: '今天最後一天（明天下架）' };
   if (st.d === 0) return { ...st, label: '明天最後一天' };
@@ -2247,6 +2249,8 @@ function auditCsv() {
 const SHOP_TYPES = { in: '入貨', sale: '銷售', waste: '報廢', take: '領取', loss: '盤虧', short: '入庫少收', xout: '調出' };
 const shopTypeLabel = r => r.type === 'in' && r.xfrom ? `調入（${shopName(r.xfrom)}）` : r.type === 'xout' ? `調出${r.xto ? `（到${shopName(r.xto)}）` : ''}` : r.type === 'in' && r.first ? '期初（盤點）' : r.type === 'in' && r.aud ? '盤盈' : r.type === 'in' && r.pend ? '入貨（品項待確認）' : SHOP_TYPES[r.type];
 const shopMode = Object.fromEntries(SHOPS.map(s => [s.id, 'all']));
+// 晚班看隔天即期（2026-12-21 起，v111）：按了這間門市的天數才照明天算；重新整理就回到照今天算
+const shopNextDay = Object.fromEntries(SHOPS.map(s => [s.id, false]));
 const shopName = id => (SHOPS.find(s => s.id === id) || {}).name || id;
 // 門市的可販售天數與提醒日存在 settings 'sell'（見 sellRule）；舊的 settings 'shop' 已不用
 // 門市：出庫日（＝排單日＝入貨紀錄的日期）算第 1 天，最後可販售日＝出庫日＋可販售天數－1（依產品類別；規則改了，已入貨的也跟著重算）
@@ -2746,7 +2750,7 @@ function shopSectionHtml(s) {
     <div class="notice" id="shopRecvInfo-${id}" hidden></div>
     <div class="notice"><span id="shopRule-${id}"></span> <button type="button" class="btn small need-setting" data-action="shop-rule">修改可販售期</button></div>
     <div id="shopKpi-${id}" class="grid-kpi"></div>
-    <div class="panel"><div class="panel-head"><div><h2>${n}快到期（依第幾天）</h2><p id="shopDaysInfo-${id}"></p></div></div><div id="shopDays-${id}" class="panel-body"></div></div>
+    <div class="panel"><div class="panel-head"><div><h2>${n}快到期（依第幾天）</h2><p id="shopDaysInfo-${id}"></p></div><div class="toolbar"><button type="button" class="btn small" id="shopNext-${id}" data-action="shop-nextday" data-shop="${id}" aria-pressed="false" title="下班前看明天的第幾天、快到期、已過期（整個門市頁都照明天算）">晚班看隔天即期</button></div></div><div id="shopDays-${id}" class="panel-body"></div></div>
     <div class="panel"><div class="panel-head"><div><h2>${n}門市庫存（依批號）</h2><p id="shopCount-${id}"></p></div><div class="toolbar"><div class="seg" id="shopSeg-${id}" role="group" aria-label="到期篩選"><button type="button" data-smode="all" class="on">全部</button><button type="button" data-smode="soon"><span class="seg-lab">快到期</span><span class="seg-n" hidden></span></button><button type="button" data-smode="expired">已過期<span class="seg-n" hidden></span></button><button type="button" data-smode="wait">待入庫<span class="seg-n" hidden></span></button></div><input id="shopFilter-${id}" class="search" type="search" placeholder="搜尋產品／批號" aria-label="搜尋${n}門市庫存"></div></div><div id="shopStock-${id}" class="table-scroll"></div></div>
     </div>
     <div class="shop-pane" data-pane="audit">
@@ -2781,12 +2785,16 @@ const shopChip = (r, out, plan) => {
   return `<span class="pill ${cls} exp-chip" title="${esc(tip)}"><span class="mono">${esc(md(r.date))}</span> ${shopTypeLabel(r)}${btxt ? ` <span class="mono">${esc(btxt)}</span>` : ''} ${esc(fmt(r.quantity))} ${u}${extra}</span>`;
 };
 function renderShops(today) {
-  const sr = sellRule(), view = addDays(today, 1), inRange = (e, m, product) => { if (m === 'wait') return !!(e.recv && e.recv.wait); const st = shopSellStat(product, e.expiry, today); return m === 'soon' ? st.d >= 0 && st.warn : st.d < 0; };
+  const sr = sellRule();
   for (const s of SHOPS) {
     const id = s.id, L = shopLedger(id), mode = shopMode[id], plan = shopBatchPlan();
+    // 天數平常照今天算；按了「晚班看隔天即期」才照明天算（v111）
+    const nx = !!shopNextDay[id], view = nx ? addDays(today, 1) : today, sst = (product, expiry) => shopSellStat(product, expiry, today, nx);
+    const inRange = (e, m, product) => { if (m === 'wait') return !!(e.recv && e.recv.wait); const st = sst(product, e.expiry); return m === 'soon' ? st.d >= 0 && st.warn : st.d < 0; };
+    { const nb = $('shopNext-' + id); if (nb) { nb.classList.toggle('primary', nx); nb.setAttribute('aria-pressed', nx ? 'true' : 'false'); nb.textContent = nx ? `看隔天中（${md(view)}）・回到今天` : '晚班看隔天即期'; } }
     renderReceive(id, plan);
     try { renderShopAudit(id); } catch (e) { console.error('門市盤點', e); }
-    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>出庫日算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。<strong>效期看隔天</strong>：畫面上的第幾天、快到期、已過期都照明天算（第 10 天下班時看到的是第 11 天；今天是最後一天的算已過期，下班時下架）。出庫日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
+    $('shopRule-' + id).innerHTML = `<strong>可販售期：</strong>出庫日算第 1 天；<strong>蛋糕類 ${sr.cake.days} 天</strong>、第 ${sr.cake.warnFrom} 天起提醒；<strong>生巧克力 ${sr.choc.days} 天</strong>、第 ${sr.choc.warnFrom} 天起提醒（跟工廠的製作日期無關）。${nx ? `<strong>現在看隔天（${md(view)}）</strong>：畫面上的第幾天、快到期、已過期都照明天算（第 10 天下班時看到的是第 11 天；今天是最後一天的算已過期，下班時下架），按「回到今天」恢復。` : `<strong>天數照今天算</strong>：畫面上的第幾天、快到期、已過期都照今天（${md(today)}）算；晚班下班前可以按「晚班看隔天即期」看明天的。`}出庫日＝排單日，批號照總公司當天出貨扣掉交易明細（客人）後剩下的批號推定。銷售從最早到期的扣（POS 上有批號就先扣那個批號）；過了可販售期的不能銷售，只能報廢。`;
     // 庫存：每個品號一列，每個「批號＋到期日」一個標籤（只算今天以前入貨的）
     const byP = new Map(), RS = shopRecvStatus(id);
     for (const l of L.lots) {
@@ -2816,10 +2824,10 @@ function renderShops(today) {
     const shown = list.map(p => ({ ...p, show: mode === 'all' ? p.exps : p.exps.filter(e => inRange(e, mode, p.product)), text: p.exps.map(e => `${e.batch} ${e.expiry}`).join(' ') })).filter(p => p.show.length);
     const rows = searchable(shown, $('shopFilter-' + id).value, ['product', 'text']).sort((a, b) => productOrder(a.product, b.product));
     const recvTxt = e => Object.keys(RECV_ST).filter(s => e.recv && e.recv[s]).map(s => `${RECV_ST[s][0]} ${fmt(e.recv[s])}`).join('、');
-    const chip = (e, u, product) => { const st = shopSellStat(product, e.expiry, today), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? guessWhy(e) : ''}${e.fix ? `（照 ${md(e.fix)} 閉店的 POS 批號庫存表校正）` : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
-    $('shopCount-' + id).textContent = mode === 'all' ? `目前有庫存的產品 ${list.length} 項，共 ${fmt(sumQ(list, p => p.total))} 個${waitTot ? `（其中待入庫 ${fmt(waitTot)} 個：入庫單還沒到，批號是推定、待確認）` : ''}；每個批號一個標籤，寫可販售到哪天、第幾天、剩幾天（第幾天、剩幾天照明天算）` : mode === 'wait' ? `待入庫：${shown.length} 項產品，共 ${fmt(sumQ(shown, waitOf))} 個（入口網站帶進來了、入庫單還沒到；批號是推定、待確認）` : `${modeName}：${shown.length} 項產品，共 ${fmt(sumQ(shown, p => sumQ(p.show, e => e.total)))} 個`;
+    const chip = (e, u, product) => { const st = sst(product, e.expiry), b = guessLabel(e), w = e.recv && e.recv.wait, sh = e.recv && e.recv.short; return `<span class="pill ${st.cls} exp-chip" title="${esc(`批號 ${b}${e.guess ? guessWhy(e) : ''}${e.fix ? `（照 ${md(e.fix)} 閉店的 POS 批號庫存表校正）` : ''}｜入貨 ${[...e.dates].sort().join('、')}｜可販售到 ${e.expiry}｜${st.label}${recvTxt(e) ? `｜入庫：${recvTxt(e)}` : ''}`)}"><span class="mono">${esc(b)}</span>${e.guess && e.batch ? '<span class="guess">推定</span>' : ''}${w ? `<span class="guess rtag-wait">待入庫${w < e.total ? ' ' + esc(fmt(w)) : ''}</span>` : ''}${sh ? '<span class="guess rtag-short">少收</span>' : ''}・可販售到 ${esc(md(e.expiry))}（${esc(st.label)}）・${esc(fmt(e.total))} ${u}</span>`; };
+    $('shopCount-' + id).textContent = mode === 'all' ? `目前有庫存的產品 ${list.length} 項，共 ${fmt(sumQ(list, p => p.total))} 個${waitTot ? `（其中待入庫 ${fmt(waitTot)} 個：入庫單還沒到，批號是推定、待確認）` : ''}；每個批號一個標籤，寫可販售到哪天、第幾天、剩幾天（${nx ? `照明天 ${md(view)} 算` : '照今天算'}）` : mode === 'wait' ? `待入庫：${shown.length} 項產品，共 ${fmt(sumQ(shown, waitOf))} 個（入口網站帶進來了、入庫單還沒到；批號是推定、待確認）` : `${modeName}：${shown.length} 項產品，共 ${fmt(sumQ(shown, p => sumQ(p.show, e => e.total)))} 個`;
     $('shopStock-' + id).innerHTML = table(['產品', mode === 'all' ? '各批號（可販售到、第幾天、剩幾天、數量；由早到晚）' : `${modeName}的批號`, '剩餘庫存#', '待入庫#', '最早到期'], rows.map(p => {
-      const u = esc(getUnit(p.product)), st = shopSellStat(p.product, p.exps[0].expiry, today), w = waitOf(p);
+      const u = esc(getUnit(p.product)), st = sst(p.product, p.exps[0].expiry), w = waitOf(p);
       return `<tr>${td(`<strong>${esc(p.product)}</strong>`)}<td class="exp-cell"><div class="exp-chips">${p.show.map(e => chip(e, u, p.product)).join('')}</div></td><td class="num">${fmt(p.total)} ${u}</td><td class="num">${w ? badge(fmt(w), 'due') : '—'}</td>${td(badge(st.label, st.cls))}</tr>`;
     }), mode === 'all' ? `${s.name}門市目前沒有庫存` : `${s.name}門市沒有${modeName}的庫存`);
     // 摘要
@@ -2828,21 +2836,21 @@ function renderShops(today) {
       ['目前庫存', `${fmt(sumQ(list, p => p.total))} 個`, `${list.length} 項產品、${list.reduce((n, p) => n + p.exps.length, 0)} 個批號${waitTot ? `；其中待入庫 ${fmt(waitTot)} 個` : ''}`, ''],
       ['今日入貨／銷售', `${fmt(todayQ('in'))}／${fmt(todayQ('sale'))}`, todayQ('waste') || todayQ('take') ? [todayQ('waste') ? `報廢 ${fmt(todayQ('waste'))} 個` : '', todayQ('take') ? `領取 ${fmt(todayQ('take'))} 個` : ''].filter(Boolean).join('、') : '今天還沒有報廢、領取', ''],
       ['快到期', `${nSoon} 項`, nSoon ? '請優先銷售' : '沒有', nSoon ? 'warn' : ''],
-      ['已過期', `${nExp} 項`, nExp ? '下班時報廢下架（含今天最後一天的）' : '沒有', nExp ? 'bad' : ''],
+      ['已過期', `${nExp} 項`, nExp ? (nx ? '下班時報廢下架（含今天最後一天的）' : '請報廢下架') : '沒有', nExp ? 'bad' : ''],
     ].map(([l, v, d, c]) => `<article class="kpi ${c}"><div class="kpi-label">${esc(l)}</div><div class="kpi-value" style="font-size:20px">${esc(v)}</div><div class="kpi-desc">${esc(d)}</div></article>`).join('');
     // 快到期依第幾天（跟營運日誌的「即期商品」一樣分欄：第 15 天、第 14 天…，最急的在左邊）：
-    // 出庫日算第 1 天、照明天算第幾天（效期看隔天）；從提醒日的前一天起列出（蛋糕第 10 天起、生巧第 6 天起），過期的不列（在「已過期」）
+    // 出庫日算第 1 天、照今天算第幾天（晚班看隔天即期：照明天算）；從提醒日的前一天起列出（蛋糕第 10 天起、生巧第 6 天起），過期的不列（在「已過期」）
     const dayM = new Map();
     for (const l of L.lots) {
       if (!(l.left > 0) || l.date > today) continue;
-      const so = sellOf(l.product), left = dayDiff(view, l.expiry); if (left < 0) continue; // 照明天算（效期看隔天）
+      const so = sellOf(l.product), left = dayDiff(view, l.expiry); if (left < 0) continue; // view＝今天，看隔天時＝明天
       const nDay = so.days - left; if (nDay < so.warnFrom - 1) continue;
       // 同一天、同一個產品、同一個批號一列（批號照門市確認的；沒確認的是推定，期初現貨／批號不明照寫）
       const m = dayM.get(nDay) || new Map(), k = `${l.product}|${l.batch}|${l.opening ? 'o' : ''}|${l.guess ? 'g' : ''}`, x = m.get(k) || { product: l.product, batch: l.batch, opening: l.opening, guess: l.guess, inf: false, fix: '', q: 0 };
       x.q = clampQty(x.q + l.left); if (l.inf) x.inf = true; if (l.fix) x.fix = l.fix; m.set(k, x); dayM.set(nDay, m);
     }
     const shortName = p => p.slice(productCodeOf(p).length).trim() || p;
-    $('shopDaysInfo-' + id).textContent = `出庫日算第 1 天；效期看隔天：照明天（${md(view)}）算第幾天，第 10 天下班時看到的是第 11 天。蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝明天就快到期`;
+    $('shopDaysInfo-' + id).textContent = `出庫日算第 1 天；${nx ? `晚班看隔天：照明天（${md(view)}）算第幾天，第 10 天下班時看到的是第 11 天` : `照今天（${md(today)}）算第幾天；晚班下班前可以按右邊「晚班看隔天即期」看明天的`}。蛋糕第 ${Math.max(1, sr.cake.warnFrom - 1)} 天、生巧第 ${Math.max(1, sr.choc.warnFrom - 1)} 天起列出（快到期的前一天），最急的在左邊。紅色＝快到期，黃色＝${nx ? '後天' : '明天'}就快到期`;
     $('shopDays-' + id).innerHTML = dayM.size ? `<div class="day-cols">${[...dayM.keys()].sort((a, b) => b - a).map(nDay => {
       const items = [...dayM.get(nDay).values()].sort((a, b) => productOrder(a.product, b.product) || cmp(a.batch, b.batch));
       return `<div class="day-col"><div class="day-col-head">第 ${nDay} 天 <span class="who">${fmt(sumQ(items, x => x.q))} 個</span></div><ul>${items.map(x => { const so = sellOf(x.product), last = nDay >= so.days, b = guessLabel(x), gs = x.guess && x.batch; return `<li title="${esc(`${x.product}｜批號 ${b}${gs ? guessWhy(x) : ''}${x.fix ? `（照 ${md(x.fix)} 閉店的 POS 批號庫存表校正）` : ''}`)}"><span class="day-item"><span>${esc(shortName(x.product))}</span><span class="mono day-batch">${esc(b)}${gs ? ' 推定' : ''}</span></span><span class="pill ${nDay >= so.warnFrom ? 'critical' : 'due'}">${fmt(x.q)}${last ? '・最後一天' : ''}</span></li>`; }).join('')}</ul></div>`;
@@ -4164,6 +4172,7 @@ async function handleAction(el) {
   if (a === 'adjust-detail') return openAdjustDetail(id);
   if (a === 'adjust-delete') return deleteAdjust(id);
   if (a === 'shop-rule') return editShopRule();
+  if (a === 'shop-nextday') { const sid = el.dataset.shop; if (SHOPS.some(x => x.id === sid)) { shopNextDay[sid] = !shopNextDay[sid]; scheduleRender(); } return; }
   if (a === 'shop-detail') return openShopDetail(el.dataset.shop, id);
   if (a === 'shop-import') return openShopImport(el.dataset.shop);
   if (a === 'audit-new') return auditNew();
